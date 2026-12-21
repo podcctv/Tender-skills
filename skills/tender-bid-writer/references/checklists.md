@@ -1,98 +1,28 @@
-# Bid Checklists
+# 编制底稿与评审表头
 
-## Requirement Ledger Template
+下列字段可直接建表。沿用项目原表，内部索引不擅自插入固定模板。所有示例都只供演示。按包和轮次过滤，不同版本分开。
 
-Use this table shape for extracted requirements:
-
-| ID | Source | Clause | Type | Requirement | Risk | Response Location | Evidence | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-001 | file/page/section | clause number | mandatory/scored/contractual/format/evidence | exact or concise paraphrase | blocker/high/medium/low | chapter/section/form | certificate/case/letter/data | open/covered/待确认 |
-
-## Extraction Checklist
-
-- Scoring method and point allocation
-- Pass/fail clauses and disqualification items
-- Vendor qualification, certificates, licenses, authorizations
-- Product or service technical parameters
-- Functional requirements and acceptance criteria
-- Implementation schedule, milestones, staffing, delivery location
-- After-sales, training, warranty, SLA, maintenance
-- Security, data, privacy, localization, integration, compatibility
-- Contract deviations, payment, penalties, IP, confidentiality
-- Required response forms, seals, signatures, copies, file formats
-- Submission mode: `electronic-bid`, `paper-bid`, or `dual-bid`
-- Outsourced first-round deliverables: `资料清单（项目名称）.docx` for the client and `标书组织说明（项目名称）.md` for the writer
-- Chapter structure balance: light/standard/priority/excellence-topic classification, 2-6 sibling heading variation, and mixed Heading 4/5/6 leaf depths for thick chapters
-- Six excellence topics when relevant: data consistency checking, interface joint debugging, old/new system parallel running, cutover drill, business rollback, and transition-period operations
-- Electronic bid details: platform account, CA/digital certificate, electronic seal/signature authority, upload operator, file format/size, encryption, decryption, online sign-in/opening contact, upload deadline
-- Paper bid details: handwritten signature, company seal, page/cross-page seal, original/copy quantities, binding, envelope label/seal, delivery address/person/deadline
-- Tender-native Word/DOCX forms that must be reproduced as Word tables in the client material collection package
-- Clarification deadlines, bid opening time, submission channel
-
-## Chapter Brief Template
-
-Use this before drafting a chapter:
-
-| Field | Content |
+| 表 | 字段，按需拆列 |
 | --- | --- |
-| Chapter | number and title |
-| Goal | what the evaluator should believe after reading |
-| Source requirements | requirement IDs and tender anchors |
-| Scoring intent | points this chapter should win |
-| Claims allowed | only claims supported by tender text or user evidence |
-| Evidence needed | certificates, cases, screenshots, staffing, diagrams, tables |
-| Structure | section outline |
-| Must avoid | unsupported promises, contradictions, forbidden deviations |
-| Acceptance checks | coverage, clarity, formatting, evidence, risk |
+| 格式对照 | 册别｜文书角色｜强制要求及来源｜模板文件、页段或表号｜字体字号、行距和版心｜取样可信度｜成稿位置与差异｜已复核 |
+| 项目事实 | 名称及编号｜包及标段｜采购人和代理｜投标人全称和代码｜法定代表人及受托人｜有效期｜交付地与期限｜质保｜来源、状态、关联册 |
+| 关键节点 | 节点｜原时点及来源｜更正后时点｜自然日或工作日｜时区｜动作及前置材料｜经办人｜凭证｜状态 |
+| 要求总表 | 要求ID｜包及轮次｜来源版本、页、条、表行｜原话与符号定义｜适用主体及前置条件｜性质和后果依据｜主答与重复位置｜证据ID｜状态｜优先级｜动作及期限 |
+| 技术偏离 | 原条号及子项｜要求原文｜品牌型号版本及配件｜同条件实测或可证能力｜差额与方向｜原表规定的偏离结论｜指定证明与实际材料｜证据页｜复核 |
+| 商务偏离 | 原条号｜采购条件｜具体响应及起算点｜偏离说明｜授权和成本影响｜涉及合同、承诺函与报价位置 |
+| 证明清单 | 证据ID｜证明对象｜出具方及适用主体｜类型和编号｜有效期｜版本及限定条件｜要求ID｜关键内容｜原件页｜成册印刷页及PDF页序｜可用范围及冲突 |
+| 评分索引 | 分项编号｜档位原文｜满分及封顶｜逐项条件｜响应章节｜证据和页码｜可证分或区间｜失分原因｜补证后增量｜责任方 |
+| 实施验收 | 条款及交付物｜前置条件｜实施责任与配合方｜检查方法和样本｜合格判据｜异常及复测｜记录与签认｜付款或质保关联 |
+| 交付复核 | 包及版本｜文件及上传节点｜原表和必填栏｜应签方与方式｜可见情况和验签｜截止时间｜回执或未操作状态 |
+| 风险整改 | 原条款与位置｜现件位置及事实｜证据状态｜可能影响与依据｜优先级｜修订文字或补件｜负责人｜最晚时点｜复查结果 |
 
-## Quality Checklist
+## 处理一个复合条款
 
-Blocker checks:
+例如“须同时接入甲乙两类设备并提供截图，能展示断网补传另得2分”。内部拆成接入甲、接入乙、同时在线、指定截图和补传演示，原表仍保留原条号。两张不同时点的截图不能直接证明同时在线。缺补传演示先归对应评分，除非另有实质要求。补充现场演示不能自动替代指定的随标截图。
 
-- Missing response to a mandatory or scored requirement
-- Unsupported qualification, certificate, case, authorization, staffing, or product claim
-- Tender deadline, submission format, seal/signature, or form requirement omitted
-- Current response file review misses blank quotation, blank mandatory form fields, unfilled dates, missing contact/bank/person fields, unresolved authorization identity, absent signature/seal, or unclear uploaded scan risks
-- Embedded certificate, screenshot, contract, ID, deposit voucher, or license treated as compliant without checking clarity, orientation, entity consistency, expiry, and completeness
-- Outsourced first-round output scattered into many client-facing files instead of the required Word material list plus internal Markdown organization file
-- Client-facing Word document exposes internal-only notes, unsupported claims, or writer-control placeholders
-- Electronic bid treated like a paper bid, or paper bid treated like an electronic-only upload
-- Official Word/DOCX response tables flattened into generic checklists when the client must fill tender-native forms
-- Contradiction between chapters or with tender clauses
-- Placeholder text such as `TODO`, `待补充`, `公司名称`, `项目名称`, or template-only language
-- Scope, price, schedule, warranty, or legal commitment invented by the agent
+## 评分推演
 
-Warning checks:
-
-- Repeated generic prose without evaluator-specific value
-- Repeated AI-like openings such as `本节围绕`, `本章节将从`, or `围绕……展开响应`
-- Slogan-heavy expressions such as `本项目属于`, `围绕`, `项目经理会`, `从以往经验看`, `全过程`, `全链路`, `全角色`, `全闭环`, `建立健全机制`, or `切实保障` that are not converted into matter, scene, owner, stage, record, and acceptance output
-- Mechanical headings such as `控制要点1`, `细化核查1`, or `接口联调控制要点1`
-- Paragraphs that do not name any project scene, role, record/form, issue handling path, or acceptance material
-- Long sections that do not map to scoring criteria
-- Weak evidence matrix or missing attachment reference
-- Unclear ownership, timeline, acceptance method, or risk control
-- Diagram or table lacks direct connection to requirements
-- Major chapter lacks at least one useful process/flow diagram and one evaluative table without a tender-format reason
-- Word finalization manually types heading numbering instead of using the `投标文档格式.docx` master template, Heading 1-9 / `TB_01`-`TB_09`, and `TB表格`
-- Major chapters are not output as separate DOCX files under `分章节定稿`
-
-## Expert Review Scorecard
-
-Use a 0-5 score for each reviewer dimension:
-
-| Reviewer | Main Question | Score | Findings | Revision Target |
-| --- | --- | --- | --- | --- |
-| Compliance officer | Can this pass formal and qualification review? | 0-5 | blockers/warnings | clause/chapter |
-| Technical architect | Is the technical solution feasible and responsive? | 0-5 | gaps/risks | chapter/diagram |
-| Scoring evaluator | Does it maximize rubric points? | 0-5 | weak points | scoring item |
-| Delivery lead | Can the team deliver and operate it? | 0-5 | staffing/schedule/service | chapter/table |
-| Commercial/legal reviewer | Are commitments controlled and contract-safe? | 0-5 | legal/business risks | clause/appendix |
-
-After review, output:
-
-1. Overall score and pass/fail risk.
-2. Top blockers.
-3. Highest-score-impact revisions.
-4. Evidence needed from the user.
-5. Recommendation: continue drafting, revise, or stop for user confirmation.
+1. 先按规则检查资格、实质、评审方法与价格口径。存在未解决的准入问题时，只给条件式测算。报价竞争基准未知时，单列公式和情景，不能编造对手报价、综合排名或中标概率。
+2. 核对分值合计、权重、档位相斥、封顶、重复材料能否兼计、是否只认可一个证书或同一人员。例“每个有效项目2分，最多6分”，两份同一项目合同加一份独立验收项目，若按项目计且均满足全部证明要求，只按两个项目算4分。证据不足单列，不能把合同时点当验收时点。
+3. 分开报“客观项现据可支持分”“补件后有条件增分”“主观项区间及理由”“价格分已知或待定”。主观档位引用原文，区间标假设。无权重不编百分制。模拟结果不代表评委意见。
+4. 合规看门槛，技术看配置可行，评审看分档证据，交付看资源和验收，商务看风险与价格。按最早期限、资格及实质影响、可挽回分值和补证难度排序。只报实际做过的复核，不宣称法务、专家或采购人已认可。

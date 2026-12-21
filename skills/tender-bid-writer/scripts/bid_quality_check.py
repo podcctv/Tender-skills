@@ -1,386 +1,345 @@
 #!/usr/bin/env python3
-"""Lightweight local QC for bid proposal drafts.
-
-This script is intentionally dependency-free so it can run in Codex, OpenClaw,
-Hermes, or a plain Python environment.
-"""
-
+"""只读投标文本预检。Python 3.9+，PDF 文本层可选 pypdf。"""
 from __future__ import annotations
 
 import argparse
-import html
+import filecmp
+from bisect import bisect_right
+from collections import Counter
+from html import unescape
 import json
+from pathlib import Path
 import re
 import sys
+import unicodedata
+import xml.etree.ElementTree as ET
 import zipfile
-from pathlib import Path
-from typing import Iterable
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
-
-TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".html", ".htm", ".json"}
-PROPOSAL_EXTENSIONS = TEXT_EXTENSIONS | {".docx"}
-
-PLACEHOLDER_PATTERNS = [
-    r"\bTODO\b",
-    r"\bTBD\b",
-    r"待补充",
-    r"待确认",
-    r"公司名称",
-    r"项目名称",
-    r"客户名称",
-    r"此处",
-    r"示例",
-    r"\{\{[^}]+\}\}",
-    r"\[[^\]]*(公司|项目|日期|姓名|金额)[^\]]*\]",
-]
-
-EVIDENCE_WORDS = [
-    "证书",
-    "认证",
-    "授权",
-    "案例",
-    "合同",
-    "发票",
-    "截图",
-    "检测报告",
-    "承诺函",
-    "人员",
-    "社保",
-    "资质",
-]
-
-REQUIREMENT_HINTS = [
-    "必须",
-    "须",
-    "应",
-    "不得",
-    "评分",
-    "分值",
-    "资质",
-    "参数",
-    "响应",
-    "提供",
-    "证明",
-    "承诺",
-]
-
-AI_FLAVOR_PATTERNS = [
-    (r"本项目属于[^。；;]{0,80}", "fixed project-classification opening"),
-    (r"本节围绕[^。；;]{0,80}(展开|进行|阐述|响应)", "repeated section-opening template"),
-    (r"本章节?将从[^。；;]{0,80}(方面|维度|角度)", "chapter preview filler"),
-    (r"围绕[^。；;]{0,80}(展开响应|开展工作|进行说明)", "around-topic filler"),
-    (r"项目经理会[^。；;]{0,80}", "template project-manager claim"),
-    (r"从以往经验看[^。；;]{0,80}", "generic past-experience filler"),
-    (r"(控制要点|细化核查|接口联调控制要点)\s*[0-9一二三四五六七八九十]+", "mechanical numbered heading"),
-    (r"全(过程|链路|角色|闭环|维度|场景|周期)", "slogan-like 全* phrase"),
-    (r"建立健全[^。；;]{0,30}机制", "abstract mechanism claim"),
-    (r"(切实保障|有效提升|全面推进|不断完善|充分发挥|持续优化)", "generic official-sounding verb"),
-    (r"形成[^。；;]{0,30}闭环", "abstract closed-loop claim"),
-    (r"以[^。；;]{0,30}为抓手", "generic 抓手 phrase"),
-]
-
-PROJECT_RECORD_WORDS = [
-    "台账",
-    "记录",
-    "清单",
-    "签收",
-    "验收",
-    "检测",
-    "巡检",
-    "工单",
-    "会议纪要",
-    "复核",
-    "整改",
-    "交付",
-    "归档",
-]
-
-EXCELLENCE_TOPIC_WORDS = [
-    "数据一致性校验",
-    "接口联调",
-    "新旧系统并行运行",
-    "切换演练",
-    "业务回退",
-    "过渡期运维",
-]
-
-FLOWCHART_WORDS = [
-    "流程图",
-    "流程如下",
-    "mermaid",
-    "graph TD",
-    "sequenceDiagram",
-]
-
-TABLE_WORDS = [
-    "职责矩阵",
-    "风险台账",
-    "验收映射",
-    "接口清单",
-    "数据校验",
-    "问题分级",
-    "交付材料",
-    "检查表",
-]
+TITLE = "# 投标文件文本预检"
+SOURCE = re.compile(
+    r"^(?:00_source|01_requirements|02_outline|05_qc|07_client_feedback|sources?|"
+    r"requirements?|reports?|templates?|原始文件|采购需求|评标办法|格式模板)$|"
+    r"招标文件|招标公告|采购文件|磋商文件|询价通知书|谈判文件|更正公告|澄清公告|"
+    r"资料清单|标书组织说明|检查报告|预检报告|复核清单|评分标准|需求台账|"
+    r"qc_report|delivery_checklist|expert_review|投标文档格式|(?:^|[_-])tender(?:$|[_-])", re.I
+)
+PENDING = re.compile(
+    r"(?<![A-Za-z])(?:TODO|TBD|FIXME)(?![A-Za-z])|待(?:补充|确认|提供|填写|核实|替换|补证|签章|填报)|"
+    r"【(?:需投标人确认|占位)|\{\{[^}]+\}\}|[$]\{[^}]+\}|"
+    r"(?:项目名称|公司名称|投标人名称|客户名称)\s*[:：]?\s*(?:×{2,}|X{2,}|_{3,}|请填写)|"
+    r"(?:×{2,}|X{2,})(?:公司|有限公司|项目)|第\s*[X×]{2,}\s*页", re.I
+)
+PRICE = re.compile(
+    r"[¥￥]\s*\d|人民币\s*(?:[（(]?[大小]写[）)]?)?\s*[:：]?\s*[\d零壹贰叁肆伍陆柒捌玖拾佰仟]|"
+    r"\d[\d,.]*\s*(?:万|亿)?元(?!素|件|组)|[壹贰叁肆伍陆柒捌玖拾佰仟万亿零]{2,}[圆元]|"
+    r"(?:报价|总价|单价|折扣率?|下浮率|费率)[^\n。；]{0,14}\d|"
+    r"开标一览表|报价明细表|分项报价表|投标总价|含税单价"
+)
+NEGATIVE = re.compile(r"不满足|未满足|不响应|无法(?:提供|响应|满足)|负偏离|不支持|不能提供|不具备|未提供")
+STYLE = re.compile(r"本节围绕|本章节?将从|从以往经验看|建立健全.{0,18}机制|(?:细化核查|控制要点)\s*\d+")
+CHAT = re.compile(
+    r"作为(?:一个|一名)?(?:AI|人工智能|语言模型)|以下是?为您(?:生成|整理|撰写|提供)|"
+    r"(?:如需|如果您需要).{0,18}(?:我可以|我会|请告诉我)|根据您(?:的要求|提供的)|"
+    r"我(?:可以|将)为您|请根据(?:实际|具体)情况(?:自行)?(?:修改|填写|调整)|"
+    r"本章自查|预估得分|内部评审意见|待客户提供|待外包方确认|"
+    r"\ue200(?:cite|genui)|turn\d+(?:search|view)\d+", re.I
+)
+SALES = re.compile(
+    r"数智赋能|智能化赋能|赋能.{0,14}(?:升级|提质|闭环)|"
+    r"一站式.{0,12}(?:全链路|全方位)|全场景.{0,12}闭环|"
+    r"全(?:流程|链路|周期|场景)[、，\s]+全(?:链路|过程|场景|角色|方位|周期)|"
+    r"打造.{0,12}(?:新格局|新标杆|新生态)|行业领先|遥遥领先|重新定义.{0,10}未来"
+)
+MARKUP = re.compile(r"^\s*(?:#{1,6}\s|\x60{3}|\|\s*[-:]+\s*\|)|\*\*[^*\n]{1,80}\*\*")
+PARTS = re.compile(r"word/(?:document|header\d*|footer\d*|comments\d*|footnotes|endnotes|styles)\.xml|docProps/[^/]+\.xml")
+AUXILIARY = {"vanish", "webHidden", "specVanish", "ins", "del", "moveFrom", "moveTo",
+             "rPrChange", "pPrChange", "tblPrChange", "commentRangeStart", "commentReference"}
 
 
-def read_text(path: Path) -> str:
-    suffix = path.suffix.lower()
-    if suffix == ".docx":
-        return read_docx_text(path)
-    raw = path.read_bytes()
-    for encoding in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        text = raw.decode("utf-8", errors="ignore")
-    if suffix in {".html", ".htm"}:
-        text = re.sub(r"(?is)<(script|style).*?</\1>", " ", text)
-        text = re.sub(r"(?s)<[^>]+>", " ", text)
-        text = html.unescape(text)
-    if suffix == ".json":
-        try:
-            obj = json.loads(text)
-            text = json_to_text(obj)
-        except json.JSONDecodeError:
-            pass
-    return normalize(text)
+def compact(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
 
 
-def read_docx_text(path: Path) -> str:
+def tag(node):
+    return node.tag.rsplit("}", 1)[-1]
+
+
+def docx(path, issue):
+    """返回 (定位, 文本, 是否仅查风险而不作正文比对)。"""
+    with zipfile.ZipFile(path) as archive:
+        names = [n for n in archive.namelist() if PARTS.fullmatch(n)]
+        if "word/document.xml" not in names:
+            raise ValueError("无正文")
+        if sum(archive.getinfo(n).file_size for n in names) > 96 * 1024**2:
+            raise ValueError("XML 过大")
+        for name in names:
+            root = ET.fromstring(archive.read(name))
+            if name.startswith("docProps/"):
+                yield name, " ".join(root.itertext()), True
+                continue
+            if name == "word/styles.xml":
+                if any(tag(n) in AUXILIARY for n in root.iter()):
+                    issue("复核", name, "样式含隐藏或修订标记，核对启用状态及适用段落")
+                continue
+            authors = {v for node in root.iter() for k, v in node.attrib.items()
+                       if k.rsplit("}", 1)[-1] in {"author", "initials"}}
+            if authors:
+                yield name + " 批注或修订作者", " ".join(sorted(authors)), True
+            comments = "comments" in name
+            if comments:
+                issue("复核", name, "存在批注部件，核对内容与批注人")
+            for i, para in enumerate((p for p in root.iter() if tag(p) == "p"), 1):
+                loc = f"{name} 第{i}段"
+                flags = {tag(n) for n in para.iter()} & AUXILIARY
+                if flags:
+                    issue("复核", loc, "批注、修订或隐藏标记 " + " / ".join(sorted(flags)))
+                # 包含表格单元格中的段落。同一段跨运行拼接，修订内容不计入正文复现。
+                text = "".join(n.text or "" for n in para.iter() if tag(n) in {"t", "delText"})
+                yield loc, text, comments or bool(flags)
+                fields = " ".join(n.text or "" for n in para.iter() if tag(n) == "instrText")
+                if fields:
+                    yield loc + " 域代码", fields, True
+            # 分列报价可能跨单元格，例如“折扣率 | 88%”。
+            for i, row in enumerate((n for n in root.iter() if tag(n) == "tr"), 1):
+                cells = ["".join(n.text or "" for n in cell.iter() if tag(n) in {"t", "delText"})
+                         for cell in row if tag(cell) == "tc"]
+                if len(cells) > 1:
+                    yield f"{name} 表格行{i}", " | ".join(cells), True
+
+
+def pdf(path, issue):
     try:
-        with zipfile.ZipFile(path) as archive:
-            parts = [
-                archive.read(name).decode("utf-8", errors="ignore")
-                for name in archive.namelist()
-                if name.startswith("word/") and name.endswith(".xml")
-            ]
-    except zipfile.BadZipFile:
-        return ""
-    text = "\n".join(parts)
-    text = re.sub(r"<[^>]+>", " ", text)
-    return normalize(html.unescape(text))
-
-
-def json_to_text(obj: object) -> str:
-    if isinstance(obj, dict):
-        return "\n".join(str(k) + ": " + json_to_text(v) for k, v in obj.items())
-    if isinstance(obj, list):
-        return "\n".join(json_to_text(v) for v in obj)
-    return "" if obj is None else str(obj)
-
-
-def normalize(text: str) -> str:
-    text = text.replace("\ufeff", "")
-    text = text.replace("\u3000", " ")
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
-
-
-def iter_files(root: Path, extensions: set[str]) -> Iterable[Path]:
-    if root.is_file():
-        if root.suffix.lower() in extensions:
-            yield root
+        from pypdf import PdfReader
+    except ImportError:
+        issue("未核", "PDF", "缺少可选 pypdf，未读文本层")
         return
-    for path in root.rglob("*"):
-        if path.is_file() and path.suffix.lower() in extensions:
-            yield path
-
-
-def split_requirement_lines(text: str) -> list[str]:
-    lines = re.split(r"[。\n\r；;]", text)
-    results: list[str] = []
-    for line in lines:
-        item = normalize(line)
-        if len(item) < 8:
+    reader = PdfReader(str(path))
+    if reader.is_encrypted:
+        issue("未核", "PDF", "已加密，改用获准的可读副本")
+        return
+    if reader.metadata:
+        yield "PDF 属性", " ".join(map(str, reader.metadata.values())), True
+    for i, page in enumerate(reader.pages, 1):
+        loc = f"PDF 物理页{i}"
+        try:
+            text = page.extract_text() or ""
+        except Exception:
+            issue("未核", loc, "本页文本提取失败")
             continue
-        if any(hint in item for hint in REQUIREMENT_HINTS):
-            results.append(item[:160])
-    return dedupe(results)
+        if not compact(text):
+            issue("未核", loc, "无可提取文字，可能为空白或扫描页，需目检或 OCR")
+        elif len(compact(text)) < 20 or "\ufffd" in text:
+            issue("复核", loc, "文字稀少或有乱码，核查页面图像")
+        yield loc, text, False
 
 
-def dedupe(items: Iterable[str]) -> list[str]:
-    seen = set()
-    out = []
-    for item in items:
-        key = item.lower()
-        if key not in seen:
-            seen.add(key)
-            out.append(item)
-    return out
+def flatten_json(obj):
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            yield key
+            yield from flatten_json(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from flatten_json(value)
+    elif obj is not None:
+        yield str(obj)
 
 
-def requirement_tokens(requirement: str) -> list[str]:
-    tokens = re.findall(r"[\w\u4e00-\u9fff]{2,}", requirement)
-    stop = {"必须", "提供", "要求", "响应", "评分", "满足", "不得", "进行", "技术参数"}
-    return [token for token in tokens if token not in stop][:8]
+def extract(path, issue):
+    ext = path.suffix.lower()
+    if ext == ".docx":
+        yield from docx(path, issue)
+        return
+    if ext == ".pdf":
+        yield from pdf(path, issue)
+        return
+    if ext not in {".md", ".markdown", ".txt", ".html", ".htm", ".json", ".csv", ".tsv"}:
+        issue("未核", "文件", "格式不支持，另行复核")
+        return
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = path.read_text(encoding="gb18030")
+    if text.lstrip().startswith((TITLE, "# Bid Quality Check Report")):
+        issue("排除", "文件", "已生成的预检报告")
+        return
+    if ext in {".html", ".htm"}:
+        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", text)
+        text = re.sub(r"(?i)</?(?:p|div|br|tr|li|h[1-6])\b[^>]*>", "\n", text)
+        text = unescape(re.sub(r"<[^>]+>", "", text))
+    elif ext == ".json":
+        text = "\n".join(flatten_json(json.loads(text)))
+    for i, line in enumerate(text.splitlines(), 1):
+        yield f"{'解析' if ext in {'.html', '.htm', '.json'} else ''}行{i}", line, False
 
 
-def requirement_covered(requirement: str, proposal_text: str) -> bool:
-    req_compact = re.sub(r"[\s#：:，,。；;、]+", "", requirement)
-    text_compact = re.sub(r"\s+", "", proposal_text)
-    for word in ("必须", "须", "应", "提供", "要求", "响应", "评分", "满足", "不得", "进行", "技术参数"):
-        req_compact = req_compact.replace(word, "")
-    if 4 <= len(req_compact) <= 80 and req_compact in text_compact:
-        return True
-    phrase_parts = [
-        part
-        for part in re.split(r"[和及与并]", req_compact)
-        if len(part) >= 4
-    ]
-    if phrase_parts and sum(1 for part in phrase_parts if part in text_compact) >= max(1, int(len(phrase_parts) * 0.6)):
-        return True
-
-    tokens = requirement_tokens(requirement)
-    if not tokens:
-        return True
-    hits = sum(1 for token in tokens if token in proposal_text)
-    needed = len(tokens) if len(tokens) <= 2 else max(2, int(len(tokens) * 0.6))
-    return hits >= needed
-
-
-def find_ai_flavor_hits(text: str) -> list[tuple[str, str]]:
-    hits: list[tuple[str, str]] = []
-    for pattern, label in AI_FLAVOR_PATTERNS:
-        for match in re.finditer(pattern, text):
-            snippet = normalize(text[max(0, match.start() - 20): match.end() + 40])
-            hits.append((label, snippet[:140]))
-    return hits
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Check bid proposal draft quality.")
-    parser.add_argument("--workspace", required=True, help="Proposal workspace or draft file.")
-    parser.add_argument("--requirements", help="Requirement ledger file or directory.")
-    parser.add_argument("--proposal", help="Proposal draft file or directory. Defaults to workspace.")
-    parser.add_argument("--out", help="Write Markdown report to this path.")
+def main():
+    parser = argparse.ArgumentParser(description="本地投标文本预检，不作合规判定。")
+    parser.add_argument("--workspace", required=True, type=Path, help="工作区或单份响应文件")
+    parser.add_argument("--requirements", type=Path, help="逐条台账文件或目录，默认工作区的 01_requirements")
+    parser.add_argument("--proposal", type=Path, help="建议指定本次响应单册或仅含当前版的目录")
+    parser.add_argument("--out", type=Path, help="新报告路径，拒绝覆盖已有文件，默认标准输出")
+    parser.add_argument("--blind-term", action="append", default=[], help="指定一个身份词，可重复传入")
+    parser.add_argument("--no-price", action="store_true", help="仅在禁止报价的分册启用金额与费率提示")
     args = parser.parse_args()
+    proposal = (args.proposal or args.workspace).resolve()
+    requirements = (args.requirements or args.workspace / "01_requirements").resolve()
+    terms = [compact(t) for t in args.blind_term]
+    if "" in terms:
+        parser.error("身份词不能为空")
+    if args.out and (args.out.exists() or args.out.is_symlink()):
+        parser.error("输出路径已有文件，拒绝覆盖，请指定新路径")
+    findings = []
+    counts = Counter()
+    lines, locations, ledger = [], [], []
+    style_hits = []
+    file_list = []
+    source_sizes = {}
 
-    workspace = Path(args.workspace).resolve()
-    proposal_root = Path(args.proposal).resolve() if args.proposal else workspace
-    req_root = Path(args.requirements).resolve() if args.requirements else workspace / "01_requirements"
+    def record(level, loc, message):
+        counts[level] += 1
+        findings.append(f"- **{level}** {loc}　{message}")
 
-    findings: list[tuple[str, str, str]] = []
+    def scan(root, is_req):
+        kind = "需求" if is_req else "响应"
+        if not root.exists():
+            record("未核" if not is_req or args.requirements else "复核", kind, "未找到输入，无法执行该项")
+            return
+        paths = [root] if root.is_file() else sorted(root.rglob("*"))
+        for path in paths:
+            if not path.is_file():
+                continue
+            rel = path.relative_to(root) if path != root else Path(path.name)
+            # 仅输出定位，不回显原文或匹配词。报告勿放入投标文件。
+            label = re.sub(r"\d(?:[- .]?\d){5,}[Xx]?", "[数字已隐去]", str(rel))
+            if any(term in compact(str(rel)) for term in terms):
+                label = "[身份词已隐去]" + path.suffix
+            label = re.sub(r"[\r\n<>\x60]", "_", label)
+            ident = f"{kind}{len(file_list)+1}"
+            file_list.append(f"- {ident}　{label}")
 
-    proposal_files = list(iter_files(proposal_root, PROPOSAL_EXTENSIONS))
-    if not proposal_files:
-        findings.append(("BLOCKER", "No proposal files found", str(proposal_root)))
+            def issue(level, loc, message):
+                record(level, f"{ident} {loc}", message)
 
-    proposal_texts = []
-    for path in proposal_files:
-        text = read_text(path)
-        proposal_texts.append(text)
-        if len(text) < 500 and path.suffix.lower() in {".html", ".md", ".txt", ".docx"}:
-            findings.append(("WARNING", "Very short draft file", str(path)))
-        for pattern in PLACEHOLDER_PATTERNS:
-            if re.search(pattern, text, flags=re.IGNORECASE):
-                findings.append(("BLOCKER", f"Placeholder or unresolved marker matches `{pattern}`", str(path)))
-                break
+            if path.is_symlink() or any(part.startswith((".", "~$")) for part in rel.parts):
+                issue("排除", "文件", "隐藏项、临时文件或链接")
+                continue
+            if not is_req and (path == requirements or requirements in path.parents or
+                               (root.is_dir() and any(SOURCE.search(Path(s).stem) for s in rel.parts))):
+                issue("排除", "文件", "疑似需求、模板或内部资料，若为响应请单独指定文件")
+                continue
+            if not is_req and terms and any(term in compact(str(rel)) for term in terms):
+                issue("复核", "文件名", "命中指定身份词")
+            readable = False
+            start = len(findings)
+            try:
+                size = path.stat().st_size
+                if is_req:
+                    source_sizes.setdefault(size, []).append(path)
+                elif size and any(filecmp.cmp(path, src, shallow=False) for src in source_sizes.get(size, [])):
+                    issue("排除", "文件", "与需求输入逐字节相同，单独核实是否误用原件")
+                    continue
+                for loc, text, aux in extract(path, issue):
+                    key = compact(text)
+                    if not key:
+                        continue
+                    if not aux:
+                        readable = True
+                    if is_req:
+                        if not aux:
+                            for j, item in enumerate(re.split(r"[\n。；;]", text), 1):
+                                k = compact(item)
+                                if k and re.search(r"\w", k):
+                                    ledger.append((f"{ident} {loc} 第{j}项", k))
+                        continue
+                    if PENDING.search(text) or PENDING.search(key):
+                        issue("待处理", loc, "疑似占位或未决标记，核对是否为固定原文")
+                    if any(term in key for term in terms):
+                        issue("复核", loc, "命中指定身份词")
+                    if args.no_price and PRICE.search(unicodedata.normalize("NFKC", text)):
+                        issue("复核", loc, "疑似金额、费率或报价表述，区分报价与项目原文")
+                    if not aux:
+                        if NEGATIVE.search(key):
+                            issue("复核", loc, "存在否定或偏离字样，辨别引文和实际响应")
+                        if CHAT.search(text):
+                            issue("待处理", loc, "疑似对话或内部编制提示，回看原文，正式自写内容须清理")
+                        if SALES.search(text):
+                            issue("建议", loc, "疑似宣传或口号，按事实、执行动作和验收记录改写自拟文字")
+                        if path.suffix.lower() in {".docx", ".pdf"} and MARKUP.search(text):
+                            issue("复核", loc, "疑似未渲染的标记语法，检查成稿版面")
+                        if STYLE.search(text):
+                            style_hits.append(f"{ident} {loc}")
+                        lines.append(key)
+                        locations.append(f"{ident} {loc}")
+            except Exception as exc:
+                issue("未核", "文件", f"提取异常（{type(exc).__name__}），不可依赖局部结果")
+            if not readable and len(findings) == start:
+                issue("未核", "文件", "未读到可比对正文")
+            if readable:
+                counts[kind] += 1
 
-    all_proposal = "\n".join(proposal_texts)
+    scan(requirements, True)
+    scan(proposal, False)
+    if proposal.is_dir() and not args.proposal:
+        record("复核", "目录", "按工作区扫描，可能混入旧稿或原件，请核对范围或用 --proposal 指定当前版")
+    if not lines:
+        record("未核", "响应", "没有可比对正文，检查所选文件、格式和排除清单")
+    if not ledger and requirements.exists():
+        record("未核", "需求", "没有可比对条目")
+    # 仅按同一文件中的长段定位，固定原文和跨表重复由人工判断。
+    seen = {}
+    for key, loc in zip(lines, locations):
+        if len(key) >= 60:
+            first = seen.setdefault((loc.split(" ", 1)[0], key), loc)
+            if first != loc:
+                record("建议", loc, f"较长内容重复，首见 {first}。核实是否为规定原文或必填项")
+    if len(style_hits) >= 3:
+        record("建议", "、".join(style_hits[:8]), f"共 {len(style_hits)} 处可能有重复套话，抽查具体执行人、记录和验收依据")
 
-    ai_hits = find_ai_flavor_hits(all_proposal)
-    if len(ai_hits) >= 8:
-        findings.append(("WARNING", f"{len(ai_hits)} AI-flavor/template phrases found; run human-prose rewrite pass", "human bid prose"))
-    elif len(ai_hits) >= 3:
-        findings.append(("WARNING", f"{len(ai_hits)} possible AI-flavor/template phrases found", "human bid prose"))
-
-    record_mentions = sum(all_proposal.count(word) for word in PROJECT_RECORD_WORDS)
-    if len(all_proposal) > 5000 and record_mentions < 8:
-        findings.append(("WARNING", "Long proposal text has few concrete records/forms/acceptance artifacts", "human bid prose"))
-
-    excellence_hits = [word for word in EXCELLENCE_TOPIC_WORDS if word in all_proposal]
-    if any(word in all_proposal for word in ("数据迁移", "系统切换", "平台", "接口", "集成")):
-        if len(excellence_hits) < 3:
-            findings.append(("WARNING", "Complex platform/integration text mentions related work but covers few of the six excellence topics", "chapter structure"))
-
-    flow_mentions = sum(all_proposal.count(word) for word in FLOWCHART_WORDS)
-    table_mentions = sum(all_proposal.count(word) for word in TABLE_WORDS)
-    if len(all_proposal) > 8000 and flow_mentions < 1:
-        findings.append(("WARNING", "Long chapter/proposal text appears to lack a process or flow diagram", "chapter structure"))
-    if len(all_proposal) > 8000 and table_mentions < 2:
-        findings.append(("WARNING", "Long chapter/proposal text has few scoring/acceptance-oriented tables", "chapter structure"))
-
-    requirement_files = list(iter_files(req_root, TEXT_EXTENSIONS)) if req_root.exists() else []
-    requirement_text = "\n".join(read_text(path) for path in requirement_files)
-    requirements = split_requirement_lines(requirement_text)
-
-    if req_root.exists() and not requirement_files:
-        findings.append(("WARNING", "Requirements path exists but contains no readable requirement files", str(req_root)))
-    if not req_root.exists():
-        findings.append(("WARNING", "No 01_requirements directory or requirements file supplied", str(req_root)))
-
-    missing = []
-    for req in requirements[:200]:
-        if not requirement_covered(req, all_proposal):
-            missing.append(req)
-    if missing:
-        findings.append(("WARNING", f"{len(missing)} extracted requirements may not be covered in proposal text", "requirements coverage"))
-
-    evidence_mentions = sum(all_proposal.count(word) for word in EVIDENCE_WORDS)
-    if requirement_text and any(word in requirement_text for word in EVIDENCE_WORDS) and evidence_mentions < 5:
-        findings.append(("WARNING", "Requirements mention evidence/qualification, but proposal has few evidence references", "evidence matrix"))
-
-    blocker_count = sum(1 for severity, _, _ in findings if severity == "BLOCKER")
-    warning_count = sum(1 for severity, _, _ in findings if severity == "WARNING")
+    matches = []
+    if ledger and lines:
+        corpus = "\n".join(lines)
+        offsets, pos = [], 0
+        for line in lines:
+            offsets.append(pos)
+            pos += len(line) + 1
+        for loc, key in ledger:
+            # 不删除“不得”“不支持”、数值或比较符，不以词频或原文命中推断满足。
+            pos = corpus.find(key)
+            result = ("仅文字复现，首次见 " + locations[bisect_right(offsets, pos)-1]
+                      if pos >= 0 else "未逐字复现，核对改写、实测值或漏项")
+            matches.append(f"- {loc}　{result}")
 
     report = [
-        "# Bid Quality Check Report",
-        "",
-        f"- Workspace: `{workspace}`",
-        f"- Proposal files scanned: {len(proposal_files)}",
-        f"- Requirement files scanned: {len(requirement_files)}",
-        f"- Blockers: {blocker_count}",
-        f"- Warnings: {warning_count}",
-        "",
-        "## Findings",
-        "",
+        TITLE, "",
+        "本报告仅供内部复核，不判定有效性、评分、实质响应或可提交性。无提示也不代表通过。",
+        f"已提取响应 {counts['响应']} 份，需求 {counts['需求']} 份，需求文本片段 {len(ledger)} 个，实际比对 {len(matches)} 个。",
+        f"建议 {counts['建议']}，待处理 {counts['待处理']}，未核 {counts['未核']}，复核 {counts['复核']}，排除 {counts['排除']}。",
+        f"指定身份词 {len(terms)} 个，禁价提示{'已启用' if args.no_price else '未启用'}。",
+        "", "## 输入范围", *file_list,
+        "", "## 定位与待办", *findings,
+        "", "## 需求文本定位",
+        "按行、句号和分号拆分，表头等也可能入列。仅作字符检索，逐条回看原文、响应、偏离和证明页。"
+        "原文复制、否定句中包含原文都可能命中。未复现不等于漏项。", *matches,
+        "", "## 仍须人工核对",
+        "- 核对所列输入、排除项、文件实际版本和分册。指定当前版单册重跑可避免其他版本干扰。",
+        "- DOCX 段号按对应 XML 顺序含表格段落，不是页码。PDF 只查文字层，图像、扫描、印章和混排页需另核。",
+        "- 身份词与报价仅做提示，可能漏掉图片、跨段文字、纯数字单元格、特殊域、元数据或附件。",
+        "- 复核资格、签署权限、参数与条件、证据、报价计算、时间、格式、加密、上传及回执。", ""
     ]
-
-    if findings:
-        for severity, message, location in findings:
-            report.append(f"- **{severity}**: {message} ({location})")
-    else:
-        report.append("- No blocker or warning found by automated checks.")
-
-    if missing:
-        report.extend(["", "## Possible Coverage Gaps", ""])
-        for item in missing[:30]:
-            report.append(f"- {item}")
-
-    if ai_hits:
-        report.extend(["", "## Possible AI-Flavor Phrases", ""])
-        for label, snippet in ai_hits[:30]:
-            report.append(f"- {label}: {snippet}")
-
-    report.extend(
-        [
-            "",
-            "## Manual Checks Still Required",
-            "",
-            "- Verify pass/fail clauses, scoring criteria, required forms, and seal/signature rules against the tender source.",
-            "- Verify every certificate, case, authorization, staffing, price, date, and legal commitment with user-provided evidence.",
-            "- Rewrite repeated template openings into purchaser scenes, execution stages, responsible roles, records/forms, and acceptance outputs.",
-            "- Check chapter structure balance: light chapters stay concise, priority topics go deeper,正文 sits under leaf headings, and same-level heading counts are not mechanically uniform.",
-            "- Check each major chapter has a useful flowchart and table, and final DOCX chapters use the master template, Heading 1-9/TB styles, and sortable files under 分章节定稿.",
-            "- Confirm final DOCX/PDF formatting after conversion.",
-        ]
-    )
-
-    output = "\n".join(report) + "\n"
+    output = "\n".join(report)
     if args.out:
-        out_path = Path(args.out).resolve()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(output, encoding="utf-8")
+        try:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            with args.out.open("x", encoding="utf-8") as f:
+                f.write(output)
+        except OSError:
+            parser.error("无法创建新报告，请检查输出路径及权限")
     else:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         sys.stdout.write(output)
-
-    return 2 if blocker_count else 0
+    return 2 if counts["未核"] or counts["待处理"] else 0
 
 
 if __name__ == "__main__":

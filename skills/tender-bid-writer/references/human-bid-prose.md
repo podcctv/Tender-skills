@@ -1,65 +1,72 @@
-# Human Bid Prose Style
+# 标书正文写法与改稿
 
-Use this reference when drafting or revising formal technical proposal chapters, especially when the output sounds like AI, template prose, or流水账. The goal is not to make the text casual; it is to make it read like a bid chapter jointly revised by a project manager, technical lead, quality lead, and delivery lead.
+## 初审先看格式与行文主体
 
-## Main Symptoms To Remove
+1. 对照本包采购文件的原表和填列说明，划清固定文字、可填栏与可自拟部分。格式自拟的先参照该文件同类模板。没有可参照模板时，使用传统正式标书版式。先核对标题、表头、落款、签章位置和章节安排，再处理文字。
+2. 原样保留适用的法定声明、指定承诺、原文引述与采购文件要求复述的条款。只在允许处填写或勾选。固定句式即使重复也不能随意删改。版本冲突单列核实，不自行拼接文本。
+3. 逐句分清谁提出需求、谁投标、谁供货、谁验收。按原件沿用“招标人、投标人”或“采购人、供应商”等称谓。招标要求引文保留原主语。自写应答由投标人说明“我方”承担的工作，不能替采购人批准验收、要求其承担新增义务，或替制造商承诺免费服务。
+4. 通读目录和连续两页正文。标出宣传口号式标题、整页彩色卡片、反复出现的“核心亮点”、机械三段式、无依据的数字和“以下为您整理”等对话痕迹。逐处核对是否原文要求，修订自拟内容。不要将大段文字拆成相同形状的方框或粗体短句。
 
-Avoid repeated chapter openings and filler phrases such as:
+## 再确定每句话的依据
 
-- `本节围绕……展开响应`, `本章节将从……方面进行阐述`, `围绕……进行说明`.
-- `全过程`, `全链路`, `全角色`, `全闭环`, `全维度`, `全场景` when they are used as slogans.
-- `建立健全机制`, `持续优化能力`, `切实保障`, `有效提升`, `全面推进`, `不断完善`, `充分发挥`.
-- Paragraphs that repeat the heading, then add `一是、二是、三是` without project-specific work, owner, record, or acceptance output.
-- Tables that only list abstract measures and cannot be used by an evaluator, purchaser, or project team.
+区分采购人提出的要求、投标人已经具备的事实、获授权的履约承诺、尚待核实的判断。不能把需求原文改换主语作为能力证明。先锁定不可改动的原表、声明、引用和例外条件，再修改自写正文。
 
-These phrases may appear occasionally when the tender itself uses them, but they must not carry the chapter. If a paragraph still works after deleting all project nouns, it is probably too generic.
+| 文字用途 | 适合的写法 | 防止误写 |
+| --- | --- | --- |
+| 需求理解 | 点明使用方、业务对象、作业限制、期望结果及验收关注点 | 不编造现网数量、故障率、客户访谈或现场勘察经历 |
+| 货物参数 | 写明所投型号、版本、实配部件、实际指标、条件、单位和证据定位 | 不把选配写成标配，不把实验峰值写成运行保证 |
+| 既有软件能力 | 描述谁在何处操作、输入什么、界面和下游系统如何反馈，列出可核实依据 | 区分查看、接入、控制、分析与存储，不用一张画面证明所有功能 |
+| 拟实施方案 | 指明阶段、责任岗位、方法、异常处理、交付件和核验办法 | 方案设计与现成能力分开，不用将来改造掩盖当前不达标 |
+| 商务与服务 | 依据确认的范围写起算点、期限、服务对象、责任边界和履约记录 | 不扩大免费范围、服务时段、赔付、备件、原厂授权或质保年限 |
+| 评分支撑 | 写明措施在何种场景解决什么问题，附指定证据或可检查的成果 | 不在正文写内部估分，不靠“先进、优于、行业领先”推导得分 |
 
-## Required Paragraph Shape
+### 改稿方法
 
-For formal response正文, write most paragraphs in this practical order:
+- 直接从要求、作业场景、异常或交付结果切入。先答评委需要判断的问题，再解释做法。简明参数可在表内答完，复杂方案按实际过程展开。避免段段复述标题或使用同一套起承转合。
+- 将“加强管理”“全面保障”等笼统承诺换成具体动作。说明何人何时做什么，发生偏差由谁复核，在哪里查到结果。不得为把句子写实而擅加人员、班次、时限、次数或签字义务。
+- 对“优于”核对指标方向、条件、证据和评分办法。确有增益时写可验证差异。禁止把未授权的附加服务、无依据的百分比或不相关功能写进承诺。无同口径比较时保留客观描述。
+- 把原文中的“应、不少于、不超过、且、或、工作日、自然日、试运行后”等限定词逐个核对。改写后不得改变条件、边界、主体或起算点。对固定格式声明保持原文，确需说明时按文件允许方式另附。
+- 证据不足时在内部记录具体缺口、可接受的补件和受影响条款。可先完成其他章节。不得在递交稿引用不存在的附件、留内部批注或删除必答项来掩盖缺口。
 
-1. **Tender requirement or project scene**: identify the exact procurement object, service boundary, platform module, delivery link, inspection point, or scoring expectation.
-2. **Our execution method**: state what the bidder will actually do, in what stage, with what role or team.
-3. **Record or evidence**: name the form, ledger, meeting minutes, test record, delivery receipt, sign-off sheet, issue ticket, inspection report, or acceptance material.
-4. **Acceptance or scoring value**: explain how the work supports review, implementation, delivery, contract performance, or final acceptance.
+## 从初稿改到投标用语
 
-Do not begin every section by explaining "what this chapter will discuss." Start with the purchaser's requirement or the operational scene.
+以下反例和示范均为虚构情境。假定示范所列动作属于采购范围且已经核实和授权。只参考写法，不能移植承诺。
 
-## Before / After Pattern
+| 初稿问题 | 反例 | 改写示范 |
+| --- | --- | --- |
+| 自拟小标题空泛 | 数智赋能，筑牢低空安全防线 | 机巢离线告警与恢复核查 |
+| 把要求照搬为回答 | 投标人应提供设备安装调试服务。 | 我方负责机巢安装及通电调试，按设备编号记录供电、网络接入和自检结果，随设备清单提交调试记录。 |
+| 越权替采购人确认 | 采购人在调试完成后立即签字验收。 | 调试完成后，我方向采购人提交调试记录和验收申请，按采购文件规定配合验收。 |
+| 用形容词代替方法 | 通过智能化协同，实现故障处置全流程闭环。 | 机巢离线时，值班工程师核对最近一次在线时间和告警记录，登记受影响的任务。恢复后复查设备状态，将复查结果记入原工单。 |
+| 将投标人义务写成原厂承诺 | 原厂全程提供免费延保。 | 合同约定的延保服务由我方承担。原厂保修范围以本项目所附保修文件为据。 |
 
-Weak:
+最后一例仅限采购文件接受投标人延保、责任已经确认且原厂文件确已附入的情形。若要求全期原厂质保，必须另核原厂证明，不能靠改换主语消除缺口。
 
-`本节围绕供货服务保障展开响应，通过全过程管理、全链路协同和闭环控制，切实提升服务质量。`
+### 正式段落实例
 
-Better:
+**设备供货与安装**
 
-`采购文件要求中标供应商按采购人实际用餐安排完成主副食品配送。我方将把每日订单确认、备货复核、装车检查、到货验收和异常退换货作为五个固定控制点，由项目负责人统一调度，仓储分拣员、配送司机和现场对接人分别在《配送任务单》《装车复核表》《到货签收单》《异常处置记录》中签字留痕。上述记录随月度结算资料一并归档，用于证明配送时效、数量一致性和质量问题处理结果。`
+> 设备到场后，供货负责人按装箱单复核主机、挂载、供电组件及随机附件，逐台登记型号与序列号。发现型号不符或配件短缺时，现场人员在到货记录中标明箱号和差异，将相关设备单独存放。补齐并复核后，安装人员按台账办理领用，调试记录沿用同一设备编号。
 
-## Bid-Type Language Anchors
+**软件接口联调**
 
-Use nouns and evidence that fit the bid type:
+> 值班员在任务列表中选择一条已完成的巡检任务，可沿任务编号查看设备回执、告警截图和处置记录。联调人员以该编号核对发送端和接收端日志。出现重复回执时，按事件编号核查系统是否重复生成工单，并将报文时间、处理结果和复测结论记入联调记录。
 
-- **Food / ingredient distribution**:订单、备货、分拣、装车、冷链、车辆消杀、健康证、供应商台账、进货查验、检测报告、检疫证明、标签保质期、签收单、退换货记录、临时加送、应急补货、月度结算.
-- **Standard goods**:品牌型号、规格参数、彩页、检测报告、合格证、厂家授权、到货验收、安装调试、培训签到、质保单、备品备件、偏离表.
-- **Software / platform**:业务角色、功能边界、数据对象、主数据、接口报文、权限策略、联调环境、迁移批次、测试用例、缺陷单、演示脚本、上线回退、验收用例.
-- **Service / operations**:服务台、工单、值班表、SLA、巡检记录、日报周报月报、问题升级、知识库、培训签到、考核表、满意度、交接清单.
-- **Hybrid projects**:设备到货、软件部署、网络配置、接口联调、系统测试、培训、试运行、最终验收, with a responsibility matrix connecting both tracks.
+**运维和移交**
 
-## Rewrite Rules
+> 接班人员逐单核对上一班尚未恢复的故障，确认受影响站点、临时处置措施和下一次复查时间。故障恢复后，由值班工程师按原报障场景复测，工单分别记录受理、首次响应、恢复和关闭时间。月度汇总保留原工单编号，便于核查各项时效。
 
-- Replace slogans with the concrete control point. `闭环管理` becomes `问题登记、责任分派、整改复核、结果归档`.
-- Replace broad claims with owner and stage. `加强沟通` becomes `项目经理每周组织采购人、仓储负责人、配送负责人召开履约例会，并形成会议纪要`.
-- Replace "will improve" with an acceptance output. `提升质量` becomes `形成《质量问题整改台账》，整改完成后由采购人现场确认`.
-- Keep some natural variation in paragraph length. Formal bid prose can be long, but every paragraph should carry a distinct job.
-- When a chapter has many subsections, do not use the same opening sentence pattern repeatedly. Vary between requirement-based, scene-based, risk-based, and record-based openings.
-- Preserve evaluator-friendly tables, but introduce each table with what decision or score it supports.
+**食材配送等非技术服务**
 
-## Chapter Rewrite Pass
+> 分拣员按配送点核对品类、批次和数量，随货资料与对应批次一同交接。收货时发现短缺或包装破损，配送人员将差异记入签收单，调度员据此安排补送或退换。补送记录关联原订单和签收单，供月末核对实收数量。
 
-After drafting each formal chapter, run a human-prose pass:
+**安装验收中的整改与复测**
 
-1. Highlight repeated section openings and replace at least 70% of them with requirement/scene openings.
-2. Count slogan phrases. If a slogan appears more than twice in a chapter, rewrite most occurrences into concrete process language.
-3. For every 3-5 paragraphs, ensure at least one named role, one named record/form, and one acceptance or scoring link appear.
-4. Check whether a real project manager could execute the text. If not, add stage, owner, record, and acceptance material.
-5. Remove statements that sound impressive but cannot be evidenced, inspected, signed, uploaded, or accepted.
+> 我方按站点汇总机巢编号、设备序列号和调试记录，随验收申请一并提交。验收过程中发现设备编号与平台登记信息不一致的，我方根据现场铭牌和到货记录核查差异原因，按核实结果更正登记信息。复测记录注明原问题编号、更正内容和复测结果，供采购人复核。
+
+## 定稿复读
+
+1. 删除不影响含义的套话、堆叠修饰词与重复引言。保留原文要求复述的内容。章节标题以具体事项命名。
+2. 从采购人角度核对用途和边界，从评委角度核对条款和证据，从履约人员角度核对交付动作和验收记录。缺少依据时回查材料，不用润色掩盖缺口。
+3. 对照响应表、偏离表、合同、报价配置和授权范围复核改稿前后的承诺。检查改稿是否引入新型号、重复收费、漏项、跨包内容或暗标身份线索。
+4. 在渲染稿中把自拟函、表和方案与参照模板并排核对。复查法定声明、固定用语、表格字段与落款有无误改。删去写作建议、修改原因、Markdown 标记和对话提示，保留确有必要的专业图表与原件。

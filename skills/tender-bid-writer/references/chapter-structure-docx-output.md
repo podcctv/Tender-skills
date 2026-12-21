@@ -1,111 +1,66 @@
-# Chapter Structure And DOCX Output Rules
+# 从评审条款到分章 Word
 
-Use this reference when creating outlines, chapter briefs, formal technical chapters, or DOCX deliverables. It addresses common problems: evenly expanded目录, thin priority topics, fixed paragraph counts, mechanical titles, decorative tables, and inconsistent Word formatting.
+## 先定格式，再排目录和写正文
 
-## Structure Rebalancing
+先查本包有效采购文件中的递交格式、填表说明和原生模板。逐份确认采用哪一种格式，审查现稿也先比对版式与原表。
 
-- Do not expand every chapter evenly. Before outlining, classify each chapter as `light`, `standard`, `priority`, or `excellence-topic`.
-- Ordinary chapters should stay light: 2-4 main subsections, shorter leaf sections, fewer tables.
-- Priority chapters should go deeper: 3-6 main subsections, clear leaf sections, dedicated scoring/evidence tables.
-- Sibling heading counts should vary naturally between 2 and 6. Do not make every group exactly 3 or 4 headings.
-- Leaf headings should not all stop at the same level. A natural thick technical proposal may contain Heading 4, Heading 5, and Heading 6 leaves in the same chapter.
--正文 should mainly sit under leaf headings, not under every intermediate heading. Intermediate headings organize logic; leaf headings carry the writing, records, tables, and acceptance evidence.
+- **有规定格式**。按原样填列。法定声明、固定承诺、表格、落款和签章栏按有效版本保留。不得以统一文风或美化为由改写或重排。
+- **注明“格式自拟”或只给出目录**。仍先参照同一采购文件内用途相近的表、函、方案和附件样式。自拟承诺函参照同包函件的标题、称谓、落款与日期排法，自拟技术表参照同包技术表的表头和编号。只借用合适的格式，不照搬其他主体的承诺、签章义务或业务内容。
+- **确无可参照模板**。按传统正式标书版式编排。采用白底黑字、清楚的章节编号、常规正文、简洁表格和规范落款。无依据不加装饰封面、彩色标题条、图标卡片、章节海报、仿网页导航或每页结论框。保留要求的彩色原件、图纸与有辨识需要的图例。此为编制默认值，不能推断为否决条件。
 
-## Six Excellence Topics
+自拟页与原表相邻排版时，先看两页是否像同一套投标文件，再逐项核对内容。禁止把内部编制清单、写作说明、评审建议或对话式提示放进正式章节。
 
-For software-platform, data-platform, integration, migration, or complex hybrid bids, treat these as priority "优于招标" topics whenever relevant:
+## 目录与要求对应
 
-1. 数据一致性校验
-2. 接口联调
-3. 新旧系统并行运行
-4. 切换演练
-5. 业务回退
-6. 过渡期运维
+1. 先确定包号、采购方式、递交文件名称和顺序。按有效的须知、补遗、原表和平台栏位划出各册边界。原顺序、固定栏目、暗标和禁价要求约束全部章节、附件、索引和文件名。分章工作稿与平台递交件分别管理。
+2. 分开标出资格条件、实质性要求、一般响应项、评分项、合同履约项。一个要求可以同时涉及多类。同一条中能分别判断的数量、性能、环境、证明形式和履约时点分别核对，保留母条款和“且、或、任选、同时”的关系。在原表按规定行序作答，明细在允许的栏内或附页展开。
+3. 给每个最小核查项指定主要回答位置，原表要求重复作答的逐处填写。评分办法有独立分项时设同名小节或明确索引。若原目录锁定，放在对应栏目内。跨册引用先确认允许且评委能看到，不用一句“详见附件”代替实际应答。
+4. 区分客观计分条件与主观档次。逐项提取上限、加分单位、证据要件、是否重复计分、缺项扣分条件。客观项有依据才测算，主观项逐档说明已覆盖与缺口。没有评分项时按采购要求组织，勿另造分值。
+5. 查明页数或字数限制是否含封面、目录、附件、图纸及空白页，记录计数口径。优先给必答内容、指定表格和清晰证据留空间，再安排评分重点及复杂交接。先删重复背景和宣传，禁止压缩至不可读或转移必答内容规避限制。未给限制时，按实际内容确定篇幅。
 
-Rules:
+技术方案写作与篇幅测算参照[资料有限时的写法](develop-technical-content.md)。已完成的样章可复用写作方法与版式，不能跨包复用人员、机型、承诺或既成事实。
 
-- Expand each relevant topic to 5-6 heading levels when the tender has no conflicting format limit.
-- Give these topics more正文 than ordinary content: leaf sections normally contain 3-5 paragraphs, with each paragraph around 200-500 Chinese characters when the content supports it.
-- Write from operational scenes: data批次、主数据、接口报文、异常回执、并行账期、演练窗口、回退触发条件、值守班次、问题复测、采购人确认.
-- Each topic should include at least one evaluative table or checklist, and when it is a full chapter, at least one flowchart/process diagram.
-- Connect each topic to验收: migration check report, interface joint-debug record, parallel-run comparison report, drill sign-off, rollback decision record, transition O&M issue ledger, purchaser confirmation.
+## 分章写作单
 
-##正文 Depth Rules
+仅在工作底稿内用下表。小任务可在原要求清单上增列。按原文选用“投标人”“供应商”“应答人”等称谓。
 
-- Write正文 mainly at the lowest leaf level.
-- Leaf正文 length varies by importance:
-  - Light leaf: 1 paragraph.
-  - Standard leaf: 2-3 paragraphs.
-  - Priority leaf: 3-5 paragraphs.
-  - Excellence-topic leaf: 3-5 paragraphs plus a table/checklist/record where useful.
-- Do not fix every paragraph to the same length. A natural range is 200-500 Chinese characters per paragraph for substantive正文; shorter paragraphs are acceptable for compliance statements, table introductions, and transition text.
-- Range/scope/background sections should be concise. Data, interface, rollback, parallel-run, transition O&M, acceptance, and risk-control sections should be comparatively thicker.
+| 栏目 | 填写方法 |
+| --- | --- |
+| 主位置 | 包号、册、章、固定表名及行号，列出需要同步更新的引用 |
+| 来源与判定 | 有效文件名和版本、页码条号、原要求、适用条件、实质性后果或评分档次 |
+| 应答范围 | 所投对象、边界、具体应答、可写事实及依据、获准承诺，另记待核实事项 |
+| 证明 | 指定证明类型、证据编号、原件定位、最终册内定位、主体和配置匹配结果 |
+| 实施与验收 | 责任方、前置条件、步骤、异常处置、交付件、判据、验收记录 |
+| 复核 | 跨册一致性、缺证补件、责任人、处理期限、变更影响、复核结果 |
 
-## Language And Heading Rules
+以评审能否定位、供货或实施能否执行、验收能否复核决定展开程度。背景简写。高风险指标单列条件和证据。复杂方案可用简短总述交代边界，再在具体任务标题下写操作与记录。原定标题照录。自拟小标题写出对象和动作，如“不同品牌机巢的接入校验”“告警补传与重复记录处理”“更换设备后的复测”。章节深度随内容变化。
 
-Avoid fixed openings and template phrases:
+## 选用与项目相符的结构
 
-- `本项目属于……`
-- `围绕……`
-- `项目经理会……`
-- `从以往经验看……`
-- `控制要点1`
-- `细化核查1`
-- `接口联调控制要点1`
+| 写作场景 | 优先展开 | 核对重点 |
+| --- | --- | --- |
+| 货物供应 | 清单逐项介绍、品牌型号及配置、参数与偏离、证明附件、供货调试、质保备件 | 主件、选件、数量、授权范围及交付组合相互一致。制造商保证与投标人延保分别列明 |
+| 软件平台 | 现状与目标、角色权限、功能与异常流程、部署和数据边界、接口、测试演示、上线与运维 | 现有功能、拟开发内容和需第三方配合事项分列。要求投标时实测的能力不能留到验收证明 |
+| 服务履约 | 服务对象、地点时段、岗位与排班、工单处理、时效考核、交接、保障预案 | 人员投入与覆盖时段相符。区分响应、到场、恢复和修复，写清起止时点及核查凭证 |
+| 软硬件集成 | 分别组织设备证据和平台方案，再写联合交付与验收 | 逐接口列明提供方、接收方、版本、实施责任、依赖及联测判据。单机达标后另验组合能力 |
 
-Preferred writing:
+平台涉及升级、迁移或替换时，从下列工作中选取确实在范围内的部分。未经同意不替采购人指定窗口、停机时长、验收人责任或额外费用。
 
-- Start directly with the matter, mechanism, scene, record, or acceptance basis.
-- Name the control object:报文样例、异常回执、主数据编码、并行差异、演练窗口、回退清单、值守工单.
-- Use scene-based headings, for example: `报文样例核对`, `异常回执处理`, `外部值守安排`, `复测关闭口径`, `并行差异复核`, `回退触发确认`.
-- Do not write mechanical numbered headings where the noun does no work. A heading should tell the evaluator what will be checked, delivered, or accepted.
+| 任务 | 需说清的处理方法 | 对应成果 |
+| --- | --- | --- |
+| 数据一致性 | 按批次核对主键、数量、关键字段及差异原因，隔离失败记录并复查 | 批次核对表、差异复核记录 |
+| 接口联调 | 对齐字段、权限、时钟、异常回执、超时重试和重复处理 | 接口清单、脱敏报文、联调记录 |
+| 新旧并行 | 指定权威数据来源、比对窗口和差异处理方式 | 并行比对报告 |
+| 切换演练 | 核实前提、切换顺序、验证步骤和暂缓条件 | 演练记录、切换核对单 |
+| 业务回退 | 写明触发判据、决策权限、恢复点、增量核对及恢复验证 | 决策记录、恢复验证单 |
+| 过渡期运维 | 交接班、遗留问题、升级路径和退出条件 | 工单台账、交接清单 |
 
-## Tables And Flowcharts
+图表服务于具体判断。多系统关系可画架构图，箭头注明数据对象、方向和边界。跨角色异常处置可用泳道图。逐项参数或证据定位宜用表。保持图文的名称、数量、版本一致，避免为凑篇幅重复图表。
 
-- Each major chapter should include at least one flowchart/process diagram and one useful table unless the tender format prohibits it or the chapter is a short compliance/form chapter.
-- Tables must support evaluation, implementation, or acceptance. Use them for:
-  - responsibility matrix;
-  - risk ledger;
-  - acceptance mapping;
-  - interface list;
-  - data consistency checks;
-  - issue severity and escalation;
-  - delivery document list;
-  - trial-run or transition O&M ledger.
-- Do not create decorative tables that merely repackage slogans.
-- Introduce every table or flowchart with its evaluation purpose: what scoring item, implementation decision, or acceptance record it supports.
+## Word 定稿与合并
 
-## Word Master Template And Style Rules
-
-For final Word chapter delivery:
-
-- Use `投标文档格式.docx` as the Word master template when available in the project workspace or provided by the user.
-- Do not manually type chapter numbers such as `第一章`, `1.1`, or `1.1.1` in heading text unless the tender's official form requires literal numbering. Let Word numbering/styles handle numbering.
-- Use Word Heading 1-9 styles as the semantic heading carriers. The template should map them to `TB_01` through `TB_09`; keep that mapping rather than direct-formatting headings.
-- Use `TB表格` for table-cell body text when the style exists.
-- Keep diagrams and tables editable where practical; avoid flattening core proposal content into screenshots.
-- If the template is missing, ask the user for `投标文档格式.docx` before final styled DOCX generation, or produce draft DOCX/Markdown while clearly marking that template application is pending.
-
-## Per-Chapter Output Rules
-
-- Generate each major chapter as a separate DOCX.
-- Put finalized chapter files under `分章节定稿`.
-- Use sortable filenames with a two-digit prefix and a short chapter name, for example:
-  - `06-数据迁移与一致性校验-DG格式版.docx`
-  - `07-接口联调与并行运行-DG格式版.docx`
-  - `08-切换演练与业务回退-DG格式版.docx`
-- Keep one chapter per file so the user can sort, review, replace, and merge later.
-- After creating each chapter DOCX, render/inspect it when tooling is available and record whether template, headings, table styles, flowchart/table presence, and file naming passed.
-
-## Chapter QC
-
-Before declaring a chapter complete:
-
-- Check that the chapter importance classification matches its depth.
-- Check sibling heading counts vary naturally between 2 and 6.
-- Check leaf levels include a mix of Heading 4/5/6 when the chapter is thick.
-- Check正文 mostly appears under leaf headings.
-- Check the six excellence topics, where relevant, are visibly deeper and more detailed than ordinary sections.
-- Check no mechanical headings such as `控制要点1` or `细化核查1` remain.
-- Check each chapter has at least one useful flowchart and one useful table, or explain why not.
-- Check Word output uses the master template and styles instead of manual numbering/direct formatting.
+- 保留用户指定的定稿基线、未授权改动的章节和原生表单。局部修订先核对引用、域及编号依赖，保存可回退版本。按上文选定的样式制作。项目提供的《投标文档格式.docx》只用于兼容的部分，禁止一键覆盖原表或将自拟页改成独立设计稿。
+- 沿用模板多级编号和标题样式。已有 Heading 1–9 与 TB_01–TB_09 的层级映射或 TB表格样式时保留。原表固定编号和指定文字照录。避免手输章节号叠加自动编号。正文和普通表格保持可编辑，证书、签章页和检测记录忠实保留原貌。
+- 分章定稿时按原章节编号和用户命名习惯保存在“分章节定稿”，如“06-接口联调与验收.docx”。需单册或合并版时按指定形态交付。分章时保留正确的起始编号，合并后重查多级列表、样式冲突、分节方向、页眉页脚、页码和书签，避免各章都从第一章开始。
+- 先对照原模板看版面，再逐页读内容。重点核对自拟页有无突变的字体、底纹、符号、缩进和编号。最后一次插入或替换附件后，更新目录、题注、交叉引用和索引。渲染可用时查看分页、表头续排、图片清晰度、长表截断、章末孤行、签字栏和空白页，核对 Word 与最终 PDF。分别记录原证据页、成册印刷页和 PDF 文件页。不能渲染或无法读取的部分明确列出未核范围。
+- 对已签章文件先保留原件。任何需要重排、替换、合并或转换的操作在可编辑副本完成，重新确认签章及平台校验状态。交付前剔除内部写作单、未处理批注、变更标记、占位和无效引用。

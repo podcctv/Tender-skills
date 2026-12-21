@@ -1,38 +1,14 @@
-# Platform Compatibility
+# 不同环境下的核查
 
-This skill is intentionally portable:
+保留 SKILL.md 与相关参考的相对路径。迁移到其他兼容工具时以名称和说明作触发信息，按实际环境支持的能力执行。调用配套格式规则时按技能名称查找，避免假设固定安装路径。工具不可用时直接核对原表和实际渲染件。不要为普通编标任务擅自安装扩展、更新运行环境或修改系统脚本。
 
-- The required entrypoint is `SKILL.md`.
-- Optional context lives in `references/`.
-- Optional deterministic checks live in `scripts/`.
-- No MCP tool, cloud service, browser session, or proprietary API is required.
+| 受限环节 | 继续处理方式 |
+| --- | --- |
+| 无法联网或官方原文打不开 | 先核原件和当前可证实事实。未确认的法规版本、时限、地方政策及行业口径单列，避免定性 |
+| DOCX 取样工具不可用 | 在同包有效模板里核正文、标题、表格的样式和直接格式。按同类格式逐项比对，格式自拟仍需参考原模板 |
+| 仅有扫描件 | 分页渲染再核关键文字和图像。OCR 结果须与原图对照，不凭 OCR 确认字体、签章或小数点。缺页或不可读标出页段 |
+| 无脚本或无法运行第三方库 | 手工逐条核查占位、否定、报价隔离、暗标识别信息、跨册一致性、附件及页码。用可靠十进制计算复算报价，列明公式和舍入步骤 |
+| 无法渲染、电子验签或登录平台 | 明确已核到文本、样式、图片还是回执。列出必须在实际平台完成的动作，不声称通过 |
+| Windows 本地自管渲染环境 | 保留原有 `scripts/patch_codex_render_docx_windows.py` 供明确授权的环境维护。它会修改指定渲染脚本，先查适用版本及备份。编标时无需运行 |
 
-## Codex
-
-Use one of these patterns:
-
-- Keep this folder under a workspace skill directory and explicitly ask: `Use $tender-bid-writer ...`.
-- Copy or sync the `tender-bid-writer` folder into the Codex skills directory used by your environment.
-- Keep `agents/openai.yaml` for Codex UI metadata. It is optional for other agents.
-
-## OpenClaw
-
-OpenClaw skills are compatible with the same folder model: a skill directory with `SKILL.md` plus optional resources. Put this folder in an OpenClaw-discovered skills location or add the folder as an external skill path according to the current OpenClaw configuration.
-
-## Hermes
-
-Use the same folder as a file-backed skill or knowledge/tool instruction package. If Hermes expects a different manifest, keep `SKILL.md` as the canonical instruction source and map its metadata fields to the Hermes manifest:
-
-- `name` -> skill/tool name
-- `description` -> trigger and routing description
-- body -> execution instructions
-- `references/` -> lazily loaded supporting docs
-- `scripts/` -> local tools, if Hermes allows command execution
-
-## Compatibility Rules
-
-- Do not depend on platform-specific UI prompts for correctness.
-- Prefer plain Markdown, local files, and standard Python.
-- Treat script execution as optional; the skill must still work by reading tender documents and producing ledgers/reviews manually.
-- When a platform cannot run scripts, reproduce the same checks from `scripts/bid_quality_check.py` as a written checklist.
-- When a platform cannot access local files, ask the user to upload tender text and generated drafts in batches.
+不得把项目证据、内部价格、密钥或身份数据发送到未经授权的第三方接口。

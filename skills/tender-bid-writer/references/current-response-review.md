@@ -1,110 +1,29 @@
-# Current Response File Review
+# 现稿审查与递交判断
 
-Use this reference when the user provides an existing response/bid/proposal file and asks what is missing, what is risky, what still needs to be requested from the bidder/client, or whether the current version can be submitted.
+先说明核了哪一包、哪一版、哪些册、页和附件，有无采购原文、有效更正和平台凭证。仅拿到响应稿时可做自洽、缺栏、扫描清晰度及格式检查，不能断言满足全部招标要求。只问漏签时逐栏列位置，只问“除了签章”时将其他实质问题单独优先报告。
 
-## Review Goal
+## 核查顺序
 
-Review the current response file against the tender source of truth. Separate:
+1. **原表和版式。** 按角色逐份对照原表标题、次序、声明文字、必填栏、注释、合并格、签章位置与上传节点。自拟页回比同项目范本的字体、字号、行距、缩进、表格和页码。强制差异与仅有观感差异分开。关注整页截图替代可编辑原表、截断、假空页及复制粘贴导致样式漂移。
+2. **资格与符合性。** 按实质后果条款交叉检索各册、附表、脚注、扫描页及电子填报字段。核主体、授权范围、联合体、业绩时间口径、财务年度、税社保、信用、政策声明、许可证、有效期、保证金与可替代方式。表格空栏核是平台待签、不适用、允许留空、明确漏填或现有材料不可判。发现“项目名称”这类正常字段名不能直接报占位。
+3. **参数与证据。** 先复核全部实质项和数值，再查一般项及交叉指标，输出实际覆盖分母及未核项。合同查主体、标的、金额或规模、时间和签署页，要求验收证明时另核。扫描件核旋转、模糊、缺页、过期、裁边、签章和对应主体。目录、截图标题、压缩包文件名只说明存在线索。
+4. **报价和合同。** 比对清单、数量、型号、含税口径、限价、一览表、平台及各轮报价。复核人员投入、付款、工期、质保、响应到场、恢复和违约承诺。区分拟签、已签、授权待确认与商务负偏离。
+5. **评分与文风。** 按评审原表逐项映射，查重复计分、档位、缺证和演示。删去营销式引言、泛化段首、无动作无记录的承诺、重复收束句和跨项目残留。保护声明和固定原文。必要时给一段可替换文字，不代改原件。
+6. **签章和交付。** 按栏核查法定代表人、受托人、投标人、制造商及联合体各方。纸电要求分列，暗标与禁价分列。审阅版与正式版隔离。验签、加密、提交、签到、解密各自凭证单列。签后修改应回到可编辑底稿重生并重新核签。回查成册页码和交叉引用。
 
-- missing items that may cause rejection or invalid response;
-- incomplete fields, placeholders, dates, signatures, seals, scans, or upload issues;
-- evidence that appears present but still needs validity, clarity, entity, expiry, or completeness verification;
-- scoring or credibility evidence that is useful but not a hard gate;
-- optional polish that can be skipped if time is short.
+## 文本预检
 
-Do not assume an embedded image is compliant just because an attachment caption exists. Mark image-only evidence as "present, needs visual/validity check" unless the content has been inspected.
+在技能根目录调用，可用绝对路径。示例为禁报价且需匿名的技术册，其他册去掉不适用的选项。传入实际身份词时注意本地命令历史及权限，不传敏感证件号或任何密钥。
 
-## Required Inputs
+```bash
+python3 scripts/bid_quality_check.py --workspace "$WORK" \
+  --proposal "$WORK/06_delivery/技术册.docx" \
+  --requirements "$WORK/01_requirements/技术逐条.txt" \
+  --blind-term '示例投标单位' --blind-term '示例简称' --no-price \
+  --out "$WORK/05_qc/本轮技术册预检.md"
+```
 
-1. Tender/procurement source text, forms, annexes, and clarifications.
-2. Current response/proposal file, usually `.docx` or `.pdf`.
-3. Extracted response text and table content.
-4. Embedded media/image inventory when the file contains scanned licenses, screenshots, contracts, IDs, deposit vouchers, or certificates.
-
-If any input is missing, state the limitation and continue with the evidence available.
-
-## Review Procedure
-
-1. **Classify the bid and submission mode**
-   - Record bid type mode and submission mode (`electronic-bid`, `paper-bid`, or `dual-bid`).
-   - Identify whether the current review is pre-submission QC, client supplement collection, or final upload check.
-
-2. **Check required response composition**
-   - Compare the tender's required response file composition against the current response file.
-   - Check every official form, table, commitment letter, quotation form, performance table, certificate attachment, deposit proof, signature/seal item, and upload requirement.
-   - Preserve tender-native names when reporting gaps.
-
-3. **Check field completeness and placeholders**
-   - Look for blank cells, underscores, unfilled dates, missing contact details, empty quotation fields, empty bank/account fields, missing person names, missing telephone numbers, and template remnants.
-   - Treat pricing, signature/seal, authorization, deposit, qualification, and mandatory form blanks as P0 unless the tender allows omission.
-
-4. **Check pass/fail qualifications**
-   - Business license, legal subject consistency, business scope, mandatory license/permit, authorization, identity documents, credit report, deposit, similar performance contract, no-joint-bid requirement, affiliation/fair-competition restrictions, no borrowed qualification, no transfer, and no subcontracting.
-   - Classify each item as `missing`, `incomplete`, `present-needs-check`, `covered`, or `not-applicable`.
-
-5. **Check price and platform consistency**
-   - Verify final quotation/discount/downward rate is filled, unique, consistent with platform quotation, and follows tender thresholds.
-   - Flag obviously incomplete amount-in-words/amount-in-figures fields.
-   - If price score dominates, ask for internal cost tolerance confirmation, but keep internal cost sheets out of the formal bid unless required.
-
-6. **Check evidence validity and scan usability**
-   - For images and scans, check whether the document is clear, upright, uncropped, unexpired, entity-consistent, and relevant to the tender requirement.
-   - For contracts, ensure at least the cover/title page, parties, subject matter, amount or scale, term, and signature/seal pages are present.
-   - For screenshots/reports, prefer official downloadable reports over screenshots when the tender asks for a report.
-
-7. **Check financial tables**
-   - Do not invent missing years or accounting data.
-   - Verify unit conversion, formulas, and year coverage.
-   - If the tender form has multiple years but only one year is supplied, mark the missing years as P0/P1 depending on whether the tender makes them mandatory.
-
-8. **Check industry-specific commitments**
-   - For food/canteen/ingredient distribution, check food license, staff health certificates, meat quarantine, pesticide residue testing, grain/oil/dry goods quality reports, cold-chain traceability, purchase inspection ledgers, supplier channels, vehicles, warehouse/site, emergency replenishment, and service contacts.
-   - Classify legal operation evidence as `legal-baseline-confirmation` unless the tender requires pre-bid upload.
-
-9. **Check commitment and commercial risk**
-   - Flag commitments that exceed tender requirements or create broad liability, such as fixed liquidated damages, double compensation, unconditional penalties, very short response times, or all-cost indemnities.
-   - Ask the client to confirm before keeping strong commercial commitments.
-
-10. **Run deterministic checks when available**
-   - Use `scripts/bid_quality_check.py` for placeholder and coverage hints.
-   - Treat script output as a signal, not a substitute for tender-specific manual review.
-
-## Output Shape
-
-For a current response review, produce one review report by default:
-
-`响应文件当前版本评审与补件清单.md`
-
-If the user needs to send it to the client, also create a Word version:
-
-`响应文件当前版本补件清单.docx`
-
-Recommended sections:
-
-1. Overall conclusion: can submit now or not; top 3-8 reasons.
-2. P0 must-fix / must-request list: pass/fail, validity, price, signature/seal, mandatory attachments.
-3. P1 scoring or delivery-confidence list: evidence that affects score, trust, or contract performance.
-4. P2 optional polish list.
-5. Client material request list: grouped by enterprise info, qualification, finance, performance, food safety/delivery, signature/seal/submission.
-6. Direct edits to current file: fields to fill, text to revise, images to rotate/replace, dates to fix, commitments to soften/confirm.
-7. Final upload checklist: PDF clarity, page order, signature/seal, platform quotation, deposit proof, file naming, and deadline.
-
-## Priority Rules
-
-- **P0**: mandatory response item, qualification, price, deposit, signature/seal, authorization, official form, response deadline, or scan usability that may cause rejection/invalid response.
-- **P1**: scoring-critical or credibility-critical evidence, legal-operation baseline evidence, delivery capability, service contact, and incomplete but not clearly disqualifying information.
-- **P2**: optional proof, polish, formatting, or supporting records that are useful but can be deferred.
-
-## Common Current-File Findings
-
-- Quotation/discount field left blank.
-- Date fields still show "year/month/day" placeholders.
-- Signatures/seals are not yet applied because the file is a working draft.
-- Bidder profile table has blank contact, bank, account, personnel, or project leader fields.
-- Authorization letter names the same person as both legal representative and authorized representative without clarifying who will sign.
-- Credit report screenshots are present but the tender asks for a current-year official report.
-- Business license or certificate scan is rotated, blurred, cropped, expired, or not entity-consistent.
-- Performance table lists contracts but contract scans lack amount, term, subject, or seal pages.
-- Financial table has only one year while the tender form has multiple years.
-- Food safety commitments are strong but health certificates, testing samples, quarantine proof, traceability, vehicles, or ledgers are not attached.
-- Commercial commitments go beyond tender requirements and need client confirmation.
+- 选当前版本的单一文件或专用目录，明确核对排除清单，避免把需求、旧响应或历史报告当成本轮证据。输入可用 DOCX、文本、Markdown、HTML、JSON、CSV、TSV，PDF 文字层可选用 pypdf。其他格式先用合适工具核原件，在副本提取文字。无台账仍可执行基本预检，注明范围。
+- 可重复传 `--blind-term`，禁价册才用 `--no-price`。按段、行或 PDF 页定位。空白或扫描页、隐含内容、图片、公式、签章、附件和平台动作须另核。引文复现或词语命中不能证明满足，未逐字复现也不代表漏答。预检报告写新路径，返回码 2 需查参数、提取或待处理项，0 也可能有身份、价格等复核提示。
+- **结论格式**用“范围和版本＋是否宜定稿＋首要理由”，再给“册别及表名｜原件条页｜成册印刷页及PDF页序｜现状｜影响依据｜整改或待办”。将已核实问题、待取证、尚待操作和建议分开。无实质问题时注明未核范围，不保证评审结果。已有问题复查给旧问题定位、整改证据、复核结论和新增影响。
+- 委托复核按需要给内部《响应文件当前版本评审与补件清单》和可外发《响应文件当前版本补件清单》。客户版不附内部成本、评价分或敏感材料。
