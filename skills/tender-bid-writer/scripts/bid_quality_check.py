@@ -44,6 +44,45 @@ CHAT = re.compile(
     r"本章自查|预估得分|内部评审意见|待客户提供|待外包方确认|"
     r"\ue200(?:cite|genui)|turn\d+(?:search|view)\d+", re.I
 )
+SOURCE_NOTE = re.compile(
+    r"(?:会务手册|报名表|会议日程|团队介绍|演示脚本|旧标书|旧项目|申报材料).{0,65}(?:节选|摘录|截取|截图)"
+    r"|(?:摘录|节选|截取|截图)(?:自|于|如下)|(?:日期|金额)按.{0,14}落款填写"
+    r"|(?:以上|上述)为原计划列示的分工|合同第.{1,6}页列明.{0,50}盖章页"
+)
+PERSONNEL_TITLE = re.compile(
+    r"^(?:[一二三四五六七八九十0-9.、()]+)?(?:拟派|项目|主要|拟投入)?人员"
+    r"(?:证明材料|履历及岗位证明|履历表|简历表|岗位证明)"
+)
+
+
+def personnel_layout(root, issue):
+    """只标记含图但未见文字表格的人员页候选。独立证件由人工判断。"""
+    body = next((node for node in root if tag(node) == "body"), None)
+    if body is None:
+        return
+    start, drawing, table = None, False, False
+    for pos, node in enumerate(list(body) + [None], 1):
+        kind = tag(node) if node is not None else ""
+        title = False
+        if kind == "p":
+            label = compact("".join(x.text or "" for x in node.iter() if tag(x) == "t"))
+            title = bool(len(label) <= 42 and PERSONNEL_TITLE.match(label) and "..." not in label
+                         and not any(tag(x) in ("instrText", "fldSimple") for x in node.iter()))
+        if start and (title or node is None or (kind == "p" and any(
+                tag(x) == "pageBreakBefore" and all(v not in ("0", "false", "off") for v in x.attrib.values())
+                for x in node.iter()))):
+            if drawing and not table:
+                issue("复核", f"word/document.xml 正文块{start}",
+                      "人员材料含图且未识别到可编辑文字表格。核查是否以截图代写履历，独立证照依采购要求处理")
+            start = None
+        if title:
+            start, drawing, table = pos, False, False
+        if start and node is not None:
+            drawing |= any(tag(x) in ("blip", "imagedata") for x in node.iter())
+            if kind == "tbl":
+                table |= any(tag(x) == "t" and (x.text or "").strip() for x in node.iter())
+
+
 SALES = re.compile(
     r"数智赋能|智能化赋能|赋能.{0,14}(?:升级|提质|闭环)|"
     r"一站式.{0,12}(?:全链路|全方位)|全场景.{0,12}闭环|"
@@ -239,6 +278,10 @@ def main():
                 elif size and any(filecmp.cmp(path, src, shallow=False) for src in source_sizes.get(size, [])):
                     issue("排除", "文件", "与需求输入逐字节相同，单独核实是否误用原件")
                     continue
+                if not is_req and path.suffix.lower() == ".docx":
+                    with zipfile.ZipFile(path) as pkg:
+                        if pkg.getinfo("word/document.xml").file_size <= 96 * 1024**2:
+                            personnel_layout(ET.fromstring(pkg.read("word/document.xml")), issue)
                 for loc, text, aux in extract(path, issue):
                     key = compact(text)
                     if not key:
@@ -252,6 +295,8 @@ def main():
                                 if k and re.search(r"\w", k):
                                     ledger.append((f"{ident} {loc} 第{j}项", k))
                         continue
+                    if not aux and SOURCE_NOTE.search(key):
+                        issue("复核", loc, "疑似资料摘录或编制说明。核对是否应改写为正式内容，保留规定原文与必要索引")
                     if PENDING.search(text) or PENDING.search(key):
                         issue("待处理", loc, "疑似占位或未决标记，核对是否为固定原文")
                     if any(term in key for term in terms):
