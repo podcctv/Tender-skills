@@ -79,5 +79,68 @@ class TenderChecks(unittest.TestCase):
         self.assertIn("字号", r["指定段落比对"][0]["格式值差异"])
 
 
+    def data_file(self, obj):
+        path = self.root / "cases.json"
+        path.write_text(json.dumps(obj), encoding="utf-8")
+        return path
+
+    def test_page_union_and_independent_limit(self):
+        data = self.data_file({"pages": 30, "scopes": [
+            {"id": "overall", "rule": "limit", "max": 32,
+             "ranges": [[8, 28], [1, 8], [4, 6], [29, 30]], "reserve": 1},
+            {"id": "part", "rule": "limit", "max": 8, "ranges": [[2, 10]]},
+            {"id": "unused", "rule": "off", "max": 1}]})
+        r = self.report(FMT / "page_budget.py", data, status=1)["scopes"]
+        self.assertEqual((r[0]["actual"], r[0]["planned_margin"]), (30, 1))
+        self.assertEqual(r[1]["actual_margin"], -1)
+        self.assertNotIn("actual", r[2])
+
+    def test_forecast_target_and_unconfirmed(self):
+        data = self.data_file({"pages": 30, "scopes": [
+            {"id": "A", "rule": "target", "max": 15, "ranges": [[1, 22]]},
+            {"id": "B", "rule": "limit", "max": 15, "ranges": [[1, 15]], "reserve": 2},
+            {"id": "C", "rule": "pending", "ranges": [[1, 25]]}]})
+        rows = self.report(FMT / "page_budget.py", data)["scopes"]
+        self.assertEqual(rows[0]["actual_margin"], -7)
+        self.assertEqual(rows[1]["planned_margin"], -2)
+        self.assertNotIn("actual_margin", rows[2])
+
+    def test_invalid_page_range(self):
+        for pair in ([0, 1], [2, 1], [1, 11], [True, 3]):
+            data = self.data_file({"pages": 10, "scopes": [
+                {"id": "A", "rule": "count", "ranges": [pair]}]})
+            v = subprocess.run([sys.executable, str(FMT / "page_budget.py"), str(data)],
+                               capture_output=True)
+            self.assertEqual(v.returncode, 2)
+
+    def test_response_nearby_scope_and_aliases(self):
+        h = '<w:outlineLvl w:val="1"/>'
+        body = paragraph("2.1 业务", h) + paragraph("2.1.1 明细", '<w:outlineLvl w:val="2"/>')
+        body += paragraph("测试正文，离线保存") + paragraph("恢复后上传")
+        body += paragraph("2.2 核查", h) + paragraph("重复记录")
+        doc = self.doc("sample", body)
+        checks = self.data_file([
+            {"id": "A", "section": "2.1", "groups": [["离线"], ["补传", "恢复后上传"]]},
+            {"id": "B", "section": "2.1", "groups": [["重复记录"]]},
+            {"id": "C", "section": "2.3", "groups": [["离线"]]},
+            {"id": "D", "groups": [["离线"], ["重复记录"]]}])
+        rows = self.report(WRITE / "response_map.py", doc, checks)["定位"]
+        self.assertEqual(rows[0]["近邻段号"], [3, 4])
+        self.assertEqual([x["状态"] for x in rows[1:]], ["仅章外定位", "未识别指定标题", "分散定位"])
+        one = self.report(WRITE / "response_map.py", doc, checks, "--window", 1)
+        self.assertEqual(one["定位"][0]["状态"], "分散定位")
+
+    def test_no_credit_from_toc_caption_heading_or_substring(self):
+        body = (paragraph("导出明细", '<w:pStyle w:val="TOC1"/>')
+                + paragraph("导出明细", '<w:outlineLvl w:val="0"/>')
+                + paragraph("图1-1 导出明细") + paragraph("DOMAIN")
+                + grid(["输入"], [["全角ＰＰＫ"]]))
+        doc = self.doc("sample", body)
+        checks = self.data_file([{"id": "A", "groups": [["导出明细"], ["DOM"]]},
+                                 {"id": "B", "groups": [["ppk"], ["导出"]]}])
+        a, b = self.report(WRITE / "response_map.py", doc, checks)["定位"]
+        self.assertEqual(a["状态"], "未定位")
+        self.assertEqual(b["范围内未定位组"], [2])
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,12 @@
 
 编制控制参考 [OpenBidKit_Yibiao 的流程实践](skills/tender-bid-writer/references/openbidkit-derived-controls.md)。各项建议均须服从项目实际要求。
 
+## 长文深化与限页复核
+
+- [按交付结果逐项查证](skills/tender-bid-writer/references/depth-review.md)。写前给每个重点小节标出读者要判断的问题、证据和最低必需版面。写到组合设备时，从接收端倒推到每一环节。再换一个条件，看原结论能否成立。合稿后按段概括新增信息，删去在多章重复的介绍，保留规定要重复填报的内容。
+- [分项限页与滚动试排](skills/cn-government-procurement-bid-format/references/page-budget.md)。分别核对全册、分册与评分点生效的限制。用模板试排后，按实际物理页计算已用和预留页数。正文偏薄时先补遗漏的任务和验收动作，超限时先压缩重复表述。
+- 两份说明均含可修改的 JSON 样例。下方的 `response_map.py` 帮助定位指定章节内的表述，`page_budget.py` 计算已确认的页段。语言是否准确、证据是否适用和哪些页应计入仍需核对原件。
+
 ## GitHub 同步约定
 
 - 远端仓库统一使用 `https://github.com/podcctv/Tender-skills.git`。
@@ -511,6 +517,8 @@ Word 交付要求：
 python3 skills/cn-government-procurement-bid-format/scripts/docx_style_probe.py 模板.docx 技术册.docx --pair 1:5 --pair 3:7
 python3 skills/cn-government-procurement-bid-format/scripts/check_form.py 原表.docx 技术册.docx --source 1 --target 3
 python3 skills/tender-bid-writer/scripts/chapter_coverage.py 技术册.docx --level 2
+python3 skills/tender-bid-writer/scripts/response_map.py 技术册.docx 要点.json --window 3
+python3 skills/cn-government-procurement-bid-format/scripts/page_budget.py 预算.json
 python3 -m unittest discover -s tests -p 'test_tender_docs.py'
 ```
 

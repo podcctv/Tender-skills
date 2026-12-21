@@ -61,21 +61,14 @@ def read_xml(z, name):
     return ET.fromstring(z.read(name))
 
 
-def scan(path, depth, density):
+def content(path):
+    """按原段序返回可见候选段。目录域、删除的段落及文本框除外。"""
     with zipfile.ZipFile(path) as z:
         root = read_xml(z, "word/document.xml")
         styles = {}
         if "word/styles.xml" in z.namelist():
             for s in read_xml(z, "word/styles.xml").findall(W + "style"):
                 styles[s.get(W + "styleId")] = (value(s, "w:name"), value(s, "w:pPr/w:outlineLvl"), value(s, "w:basedOn"))
-    sections, repeated = [], defaultdict(list)
-    keys = ("正文", "净正文", "表内", "图片")
-    def section(i, level, number):
-        row = {"起始段": i, "级别": level, "编号": number, **dict.fromkeys(keys, 0)}
-        sections.append(row)
-        return row
-
-    row = section(1, 0, "")
     toc_depth = 0
     for i, (p, table) in enumerate(paragraphs(root.find(W + "body")), 1):
         fields = "".join(e.text or "" for e in p.iter(W + "instrText"))
@@ -87,11 +80,28 @@ def scan(path, depth, density):
             continue
         text = unicodedata.normalize("NFKC", "".join(e.text or "" for e in p.iter(W + "t"))).strip()
         lvl = kind(p, styles)
+        yield i, table, text, lvl, p
+
+
+def is_body(text, lvl):
+    return not lvl and bool(text) and not LABEL.match(text) and text.replace(" ", "") not in ("目录", "附图目录", "附表目录")
+
+
+def scan(path, depth, density):
+    sections, repeated = [], defaultdict(list)
+    keys = ("正文", "净正文", "表内", "图片")
+    def section(i, level, number):
+        row = {"起始段": i, "级别": level, "编号": number, **dict.fromkeys(keys, 0)}
+        sections.append(row)
+        return row
+
+    row = section(1, 0, "")
+    for i, table, text, lvl, p in content(path):
         if text and not table and 0 < lvl <= depth:
             match = NUMBER.match(text)
             row = section(i, lvl, match.group() if match else "")
         row["图片"] += sum(e.tag.rsplit("}", 1)[-1] in ("blip", "imagedata") for e in p.iter())
-        if lvl or not text or LABEL.match(text) or text.replace(" ", "") in ("目录", "附图目录", "附表目录"):
+        if not is_body(text, lvl):
             continue
         n = len(UNIT.findall(text))
         if table:
