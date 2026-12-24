@@ -27,6 +27,21 @@
 
 资料缺少时可按作业逻辑补充实施设计。实测值、资质、库存、人员和授权承诺逐项核源。将未解决问题和内部试算留在审查记录中。没有证据时不把条件试算写成确定得分。
 
+## 大型标书的协作与续编
+
+例如先给出“按本包原表分工编制，缺证单列，按验收动作写清实施和异常处置”，下一轮可以直接说“继续上次标包，先处理这份补遗，再从未完成的章节往下写”。编制人负责整理计划与内部记录。跨轮续写依赖可访问的最新底稿、计划和原件。记录仅存放在获授权的私有工作区。
+
+| 要办的事 | 执行方法 | 复查标准 |
+| --- | --- | --- |
+| 多人或多 Agent 编标 | [按章分工](skills/tender-bid-writer/references/chapter-handoff.md)，明确每个文件的唯一主笔和前置任务 | 每个独立判据有主答，汇总稿单人写入 |
+| 长文中途接手 | 保存工作稿和带进度的新版计划，读取待办、上次记录与变更提示 | 回到实际条件、工作量、验证、异常处置和缺证位置 |
+| 企业与产品证明选用 | [私有资料索引](skills/tender-bid-writer/references/source-library.md)按项目、标包和授权用途筛选 | 文件未被替代，主体、日期、版本、型号和配置相符，再核实证据原页 |
+| 旧项目方法复用 | 从已获准的材料提取操作步骤，在新项目条件下重新推演 | 旧承诺与客户资料不带入，专名残留另查 |
+| 补遗和换版 | [按包识别更正](skills/cn-government-procurement-bid-format/references/amendment-impact.md)，重开变更位置及其下游任务 | 清单、方案、报价、图纸和验收同步，版本变化后重新检查 |
+| 独立评审 | [按可见分册审读](skills/cn-government-procurement-bid-format/references/review-cycle.md)，把每个问题及处理依据分别登记 | 多个问题分别在新版复验，旧结论不能自动沿用 |
+
+每个项目包及当前版本共用 `project`、`package`、`baseline`。章节号对应变更任务号，判据号对应提交评审的条款号。各指南中的示例分别演示局部功能，实际串联时按同一项目填入。分章计划和复核报告均不进入正式标书。确认完毕后继续执行跨册证据、原表、渲染、签署和递交检查。
+
 ## 资料不全时如何继续写
 
 1. 从采购文件取需求、评分细项和合同边界。设备型号、资质、人员、事实和授权从有效证明取。缺失项在外部清单说明，能独立编写的内容继续完成。
@@ -542,6 +557,11 @@ python3 skills/tender-bid-writer/scripts/technical_calc.py 参数.json
 python3 skills/tender-bid-writer/scripts/score_review.py 评分.json
 python3 skills/tender-bid-writer/scripts/technical_figure.py 关系.json --body 技术册.docx --dot 交换.dot --svg 交换.svg
 python3 skills/cn-government-procurement-bid-format/scripts/release_check.py 交付.json --root 拟交目录
+python3 skills/tender-bid-writer/scripts/source_library.py 本包.json --root 私有库
+python3 skills/tender-bid-writer/scripts/chapter_plan.py 计划.json --root 工作区 --library 本包.json --library-root 私有库
+python3 skills/cn-government-procurement-bid-format/scripts/amendment_impact.py 变更.json --root 成稿目录
+python3 skills/cn-government-procurement-bid-format/scripts/review_cycle.py 审查.json --root 拟交目录 --brief
+python3 skills/cn-government-procurement-bid-format/scripts/review_cycle.py 审查.json --root 拟交目录
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
