@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import filecmp
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
+from decimal import Decimal
 from html import unescape
 import json
 from pathlib import Path
@@ -35,7 +36,7 @@ PRICE = re.compile(
     r"(?:报价|总价|单价|折扣率?|下浮率|费率)[^\n。；]{0,14}\d|"
     r"开标一览表|报价明细表|分项报价表|投标总价|含税单价"
 )
-NEGATIVE = re.compile(r"不满足|未满足|不响应|无法(?:提供|响应|满足)|负偏离|不支持|不能提供|不具备|未提供")
+NEGATIVE = re.compile(r"不满足|未满足|不响应|无法(?:提供|响应|满足)|负偏离|不支持|不能提供|不具备|未提供|不接受|不符合|部分满足|未支持")
 STYLE = re.compile(r"本节围绕|本章节?将从|从以往经验看|建立健全.{0,18}机制|(?:细化核查|控制要点)\s*\d+")
 CHAT = re.compile(
     r"作为(?:一个|一名)?(?:AI|人工智能|语言模型)|以下是?为您(?:生成|整理|撰写|提供)|"
@@ -212,6 +213,115 @@ def extract(path, issue):
         yield f"{'解析' if ext in {'.html', '.htm', '.json'} else ''}行{i}", line, False
 
 
+# 只在包、项和标签明确同现的行上提取冲突候选，不推断表头、组合或计时起点。
+PACK = re.compile(r"(?:标包|采购包|合同包|包号|标段)[:|]?([a-z0-9.-]+|[一二三四五六七八九十]+)|"
+                  r"第([a-z0-9.-]+|[一二三四五六七八九十]+)(?:包|标段)")
+ITEM = re.compile(r"(?:序号|项号|清单编号|货物编号|产品编号|货物项)[:|]?([a-z0-9.-]+)")
+CONFIG = re.compile(r"(?:配置|选配|工况|起算点|起算日|生效日|版本)[:|]?([^,。;|、]{1,48})")
+LABELS = {
+    "型号": re.compile(r"型号(?:为)?[:|]?([a-z0-9][a-z0-9.+/_-]{0,63})"),
+    "数量": re.compile(r"数量(?:为)?[:|]?(\d{1,12}(?:\.\d{1,6})?)(套|台|组|件|个|项|架|处|人|份|批|块|辆|座)"),
+    "质保": re.compile(r"(?:质保|保修)(?:期限|期)?(?:为)?[:|]?(\d{1,6})(个月|月|年|天|日)")
+}
+ATT_ID = r"附件[:：]?([一二三四五六七八九十百零〇]+|[0-9]{1,6}(?:[-.][0-9]{1,6})*|[a-z])(?![0-9a-z])"
+REF = re.compile(r"(?:参见|详见|见|见本册|附于|详载于)" + ATT_ID + r"(?:[,、:]*第?(\d{1,6})页)?")
+ATT = re.compile("^" + ATT_ID)
+
+
+class CrossCheck:
+    def __init__(self):
+        self.fields = defaultdict(dict)
+        self.refs = []
+        self.attachments = defaultdict(set)
+        self.pdf_pages = Counter()
+
+    def tables(self, ident, root, issue):
+        """仅拼接单层明示表头，空白、合并、修订、重复字段留给逐项核对。"""
+        body = next((n for n in root if tag(n) == "body"), [])
+        tags = {"包号": "标包", "标包": "标包", "采购包": "标包", "标段": "标包",
+                "序号": "序号", "项号": "序号", "货物序号": "序号", "清单编号": "序号",
+                "规格型号": "型号", "型号": "型号", "产品型号": "型号",
+                "数量": "数量", "采购数量": "数量", "单位": "单位", "计量单位": "单位",
+                "质保": "质保", "质保期": "质保", "保修期": "质保", "质保期限": "质保",
+                "配置": "配置", "版本": "版本", "起算点": "起算点"}
+        unsafe = AUXILIARY | {"vMerge", "gridSpan", "tbl"}
+
+        def cells(row):
+            return [compact("".join(t.text or "" for t in cell.iter() if tag(t) == "t"))
+                    for cell in row if tag(cell) == "tc"]
+
+        for k, table in enumerate((n for n in body if tag(n) == "tbl"), 1):
+            loc = f"word/document.xml 表{k}"
+            rows = [n for n in table if tag(n) == "tr"]
+            if not rows:
+                continue
+            labels = [tags.get(value, "") for value in cells(rows[0])]
+            if not {"标包", "序号"} <= set(labels) or not LABELS.keys() & set(labels):
+                continue
+            if (len(set(labels) - {""}) != len([v for v in labels if v])
+                    or any(tag(n) in unsafe for n in table.iter() if n is not table)):
+                issue("复核", loc, "重复表头、合并、嵌套或修订，逐项核查三册原表")
+                continue
+            for i, row in enumerate(rows[1:], 2):
+                vals = cells(row)
+                if len(vals) != len(labels):
+                    continue
+                data = {name: value for name, value in zip(labels, vals) if name and value}
+                if "标包" not in data or "序号" not in data:
+                    continue
+                if "数量" in data and re.fullmatch(r"\d+(?:\.\d+)?", data["数量"]):
+                    data["数量"] += data.get("单位", "")
+                pairs = [v if a == "标包" and PACK.fullmatch(v) else a + ":" + v for a, v in data.items()]
+                self.row(ident, f"{loc} 第{i}行", ",".join(pairs))
+
+    def row(self, ident, loc, raw):
+        m = ATT.match(compact(raw))
+        if m and len(raw) <= 64 and not re.search(r"\.{3}|…", raw):
+            self.attachments[m[1]].add(ident)
+        for line in raw.splitlines():
+            line = compact(line)
+            for match in REF.finditer(line):
+                self.refs.append((match[1], int(match[2] or 0), f"{ident} {loc}"))
+            packs = [a or b for a, b in PACK.findall(line)]
+            items = ITEM.findall(line)
+            if len(packs) != 1 or len(items) != 1:
+                continue
+            scope = (packs[0], items[0], tuple(CONFIG.findall(line)))
+            for field, pat in LABELS.items():
+                hits = list(pat.finditer(line))
+                if len(hits) != 1:
+                    continue
+                hit = hits[0]
+                if line[hit.end():].startswith(("以上", "以下", "以内", "至", "~", "或")):
+                    continue
+                value = hit[1]
+                if field == "数量":
+                    value = (Decimal(value), hit[2])
+                if field == "质保":
+                    value = ((int(value), "日") if hit[2] in ("日", "天") else
+                             (int(value) * (12 if hit[2] == "年" else 1), "月"))
+                self.fields[scope, field].setdefault(value, f"{ident} {loc}")
+
+    def finish(self, record):
+        for (_, field), positions in self.fields.items():
+            if len(positions) > 1:
+                record("复核", " ↔ ".join(positions.values()),
+                       f"同包同项{field}疑似冲突，核实配置、单位、起算条件和签认值")
+        for number, page, location in self.refs:
+            ids = self.attachments[number]
+            if not ids:
+                record("复核", location, "附件引用未定位，核对是否缺件、错号、错册或图像附件")
+            elif len(ids) > 1:
+                record("复核", location, "同号附件有多个候选，核对范围和版本")
+            elif page:
+                target = next(iter(ids))
+                limit = self.pdf_pages[target]
+                if not limit:
+                    record("复核", location, f"附件候选为{target}，按终稿实排核页码")
+                elif page > limit:
+                    record("复核", location, f"附件引用页码超出{target}所读 PDF 页数，核对印刷页与物理页")
+
+
 def main():
     parser = argparse.ArgumentParser(description="本地投标文本预检，不作合规判定。")
     parser.add_argument("--workspace", required=True, type=Path, help="工作区或单份响应文件")
@@ -234,6 +344,7 @@ def main():
     style_hits = []
     file_list = []
     source_sizes = {}
+    cross = CrossCheck()
 
     def record(level, loc, message):
         counts[level] += 1
@@ -281,8 +392,17 @@ def main():
                 if not is_req and path.suffix.lower() == ".docx":
                     with zipfile.ZipFile(path) as pkg:
                         if pkg.getinfo("word/document.xml").file_size <= 96 * 1024**2:
-                            personnel_layout(ET.fromstring(pkg.read("word/document.xml")), issue)
+                            document = ET.fromstring(pkg.read("word/document.xml"))
+                            personnel_layout(document, issue)
+                            cross.tables(ident, document, issue)
+                            del document
+                if not is_req:
+                    m = ATT.match(compact(path.stem))
+                    if m:
+                        cross.attachments[m[1]].add(ident)
                 for loc, text, aux in extract(path, issue):
+                    if not is_req and loc.startswith("PDF 物理页"):
+                        cross.pdf_pages[ident] = int(loc.split("页")[-1])
                     key = compact(text)
                     if not key:
                         continue
@@ -295,6 +415,8 @@ def main():
                                 if k and re.search(r"\w", k):
                                     ledger.append((f"{ident} {loc} 第{j}项", k))
                         continue
+                    if not aux and (not loc.startswith("word/") or loc.startswith("word/document.xml")):
+                        cross.row(ident, loc, text)
                     if not aux and SOURCE_NOTE.search(key):
                         issue("复核", loc, "疑似资料摘录或编制说明。核对是否应改写为正式内容，保留规定原文与必要索引")
                     if PENDING.search(text) or PENDING.search(key):
@@ -325,6 +447,7 @@ def main():
 
     scan(requirements, True)
     scan(proposal, False)
+    cross.finish(record)
     if proposal.is_dir() and not args.proposal:
         record("复核", "目录", "按工作区扫描，可能混入旧稿或原件，请核对范围或用 --proposal 指定当前版")
     if not lines:
@@ -370,6 +493,7 @@ def main():
         "- 核对所列输入、排除项、文件实际版本和分册。指定当前版单册重跑可避免其他版本干扰。",
         "- DOCX 段号按对应 XML 顺序含表格段落，不是页码。PDF 只查文字层，图像、扫描、印章和混排页需另核。",
         "- 身份词与报价仅做提示，可能漏掉图片、跨段文字、纯数字单元格、特殊域、元数据或附件。",
+        "- 同段带标注字段、简单表格同包同项、编号附件只作线索。跨行、复杂表、缺册、适用配置和评审可见范围另用 evidence_check.py 或手工核查。",
         "- 复核资格、签署权限、参数与条件、证据、报价计算、时间、格式、加密、上传及回执。", ""
     ]
     output = "\n".join(report)

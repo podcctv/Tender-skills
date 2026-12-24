@@ -12,6 +12,21 @@
 | 法规、采购适用性和格式复核 | [招投标规则与递交核查](skills/cn-government-procurement-bid-format/SKILL.md) | [法律适用](skills/cn-government-procurement-bid-format/references/legal-routes.md) · [模板与样式核对](skills/cn-government-procurement-bid-format/references/template-first.md) |
 | 资料较少或需要长篇技术标 | [按场景起草与测算篇幅](skills/tender-bid-writer/references/develop-technical-content.md) | [章节编制](skills/tender-bid-writer/references/chapter-structure-docx-output.md) · [写作示例](skills/tender-bid-writer/references/bid-examples.md) |
 
+## 各类标书共用的编制方法
+
+按[通用编标方法](skills/tender-bid-writer/references/common-method.md)组织货物、服务、软件、集成和工程项目。下表是内部工作次序，目录、编号、文字和版式仍按本包要求。只编一节时只做相关步骤。
+
+| 环节 | 应完成的工作 | 复核依据 |
+| --- | --- | --- |
+| 读标定版 | 确认标包、评审阶段、有效变更、截止时间、实质要求和评审方法 | 原文位置、替代范围和待澄清项 |
+| 还原格式 | 套用原表，区分固定声明、填空区、续行和签署区。自拟内容先取同包同类模板，找不到参照时才用默认版式 | [固定区、全文版式及暗标](skills/cn-government-procurement-bid-format/references/layout-audit.md) |
+| 拆解判据 | 每个独立判据指定一个主答位置。标明可见分册、证据条件、可证优势与履约成本 | [编制底稿与评审表头](skills/tender-bid-writer/references/checklists.md) |
+| 写作举证 | 从交付和验收倒推作业、人员、设备、接口、例外和复验。跨册复用同一事实 | [图文核对](skills/tender-bid-writer/references/technical-figures.md)与[资源复算](skills/tender-bid-writer/references/calculation-and-scoring.md) |
+| 独立评审 | 只读本阶段可见的文件。从条款找响应，从响应找实证，按原表计扣分、封顶和区间 | [证据反查](skills/tender-bid-writer/references/evidence-audit.md)及[逐项评分](skills/tender-bid-writer/references/calculation-and-scoring.md) |
+| 冻结递交 | 从实际目录重开文件，核附表、实排页码、签署、演示、平台预览及回执 | [交付和演示检查](skills/cn-government-procurement-bid-format/references/release-and-demo.md) |
+
+资料缺少时可按作业逻辑补充实施设计。实测值、资质、库存、人员和授权承诺逐项核源。将未解决问题和内部试算留在审查记录中。没有证据时不把条件试算写成确定得分。
+
 ## 资料不全时如何继续写
 
 1. 从采购文件取需求、评分细项和合同边界。设备型号、资质、人员、事实和授权从有效证明取。缺失项在外部清单说明，能独立编写的内容继续完成。
@@ -28,6 +43,8 @@
 - 两份说明均含可修改的 JSON 样例。下方的 `response_map.py` 帮助定位指定章节内的表述，`page_budget.py` 计算已确认的页段。语言是否准确、证据是否适用和哪些页应计入仍需核对原件。
 
 ## GitHub 同步约定
+
+在目标分支的干净检出目录运行 `python3 tools/check_skill_sync.py --installed-root 本地技能根目录`。按入口名称查找两套安装目录，逐文件核对字节内容，忽略 Python 字节码缓存。只列差异，不写入安装目录。退出码 0 表示完全一致，1 表示有差异、缺少安装或同名重复，2 表示读取失败。升级前先保留安装端独有内容，测试通过后再发布并回读核对。
 
 - 远端仓库统一使用 `https://github.com/podcctv/Tender-skills.git`。
 - 工作分支统一使用 ASCII 名称，默认使用 `codex/tender-skills`。
@@ -430,7 +447,7 @@ Use tender-bid-writer to build a MECE proposal outline, create chapter briefs, a
 
 阶段产物：目录框架、页数预算表、章节 brief、需求-章节映射表、证据需求清单。
 
-### 4. 逐章厚标书正文编写
+### 4. 按任务和验收逐章编写正文
 
 按采购文件与本次证据编写可执行的技术方案。
 
@@ -519,10 +536,16 @@ python3 skills/cn-government-procurement-bid-format/scripts/check_form.py 原表
 python3 skills/tender-bid-writer/scripts/chapter_coverage.py 技术册.docx --level 2
 python3 skills/tender-bid-writer/scripts/response_map.py 技术册.docx 要点.json --window 3
 python3 skills/cn-government-procurement-bid-format/scripts/page_budget.py 预算.json
-python3 -m unittest discover -s tests -p 'test_tender_docs.py'
+python3 skills/cn-government-procurement-bid-format/scripts/layout_audit.py 技术册.docx --rules 版式规则.json
+python3 skills/tender-bid-writer/scripts/evidence_check.py 证据.json --root 拟交目录
+python3 skills/tender-bid-writer/scripts/technical_calc.py 参数.json
+python3 skills/tender-bid-writer/scripts/score_review.py 评分.json
+python3 skills/tender-bid-writer/scripts/technical_figure.py 关系.json --body 技术册.docx --dot 交换.dot --svg 交换.svg
+python3 skills/cn-government-procurement-bid-format/scripts/release_check.py 交付.json --root 拟交目录
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-格式脚本按 Word 主文档顺序编号，段序包含表内段落。原表核对按顶层表计数。只有允许增行时加 `--allow-appended-rows`。篇幅脚本按大纲分段，排除标题、目录与题注，单列表内字数、图片和重复长段。实测样稿密度后可用 `--chars-per-page` 估算纯正文页数。测试仅使用合成数据。
+格式脚本按 Word 主文档顺序编号，段序包含表内段落。原表核对按顶层表计数。只有允许增行时加 `--allow-appended-rows`。篇幅脚本按大纲分段，排除标题、目录与题注，单列表内字数、图片和重复长段。实测样稿密度后可用 `--chars-per-page` 估算纯正文页数。测试仅使用合成数据。完整回归需可用的 PyMuPDF、pypdf、Graphviz、ffmpeg 和 ffprobe。缺少可选依赖可能跳过相应用例，核对测试输出中的跳过计数。各输入文件由编制人按上述指南从本包原文和材料中提取，和预检输出一起放在拟交目录之外。
 
 文本预检用于定位疑似占位、否定、偏离和需核实的条款。
 示例：
@@ -543,7 +566,7 @@ python skills/tender-bid-writer/scripts/bid_quality_check.py \
 
 - 核对采购文件的有效版本与逐条证据来源。只在公开仓库提交通用规则和合成测试，保留客户原件、合同和人员资料在私有工作区。
 - 不编造资质、证书、案例、价格、工期、授权、签章状态或第三方承诺。
-- 对缺失信息标记 `待确认`。
+- 缺失信息记入内部清单，按原表说明处理留白和签署。对外定稿清除内部标记。
 - 涉及实质性选择、对外承诺或未授权操作时列清待决事项，核完可独立处理的内容。
 
 ## 快速提示词

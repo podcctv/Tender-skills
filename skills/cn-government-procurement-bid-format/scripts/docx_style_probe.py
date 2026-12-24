@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """只读提取一至两份 DOCX 的排版样本。标准输出 JSON，不输出文件名、段落正文或批注。"""
 import argparse
+from collections import Counter
+import unicodedata
 import json
 from pathlib import Path
 import sys
@@ -62,7 +64,7 @@ def theme_fonts(theme, settings):
 
 
 def char_format(layers, fonts):
-    result = {k: NA for k in ("中文", "西文", "高位西文", "字号", "粗体", "颜色")}
+    result = {k: NA for k in ("中文", "西文", "高位西文", "字号", "粗体", "倾斜", "下划线", "颜色")}
     for node, is_style in layers:
         if node is None:
             continue
@@ -75,14 +77,31 @@ def char_format(layers, fonts):
                 result[lang] = attr(family, key)
         if value(node, "sz"):
             result["字号"] = scaled(value(node, "sz"), 2, "磅")
-        bold = node.find(W+"b")
-        if bold is not None:
-            flag = attr(bold, "val", "1")
+        for tag, key in (("b", "粗体"), ("i", "倾斜")):
+            mark = node.find(W+tag)
+            if mark is None:
+                continue
+            flag = attr(mark, "val", "1")
             # 样式中的“开”是切换，直接设置是绝对值。
             if flag in ON:
-                result["粗体"] = not (is_style and result["粗体"] is True)
-            elif flag in OFF and not is_style:
-                result["粗体"] = False
+                result[key] = not (is_style and result[key] is True)
+            elif flag in OFF:
+                if not is_style:
+                    result[key] = False
+            else:
+                result[key] = NA
+        underline = node.find(W+"u")
+        if underline is not None:
+            kind = attr(underline)
+            if kind == "none" or kind in OFF:
+                result["下划线"] = False
+            elif kind in {"single", "words", "double", "thick", "dotted", "dottedHeavy",
+                          "dash", "dashedHeavy", "dashLong", "dashLongHeavy", "dotDash",
+                          "dashDotHeavy", "dotDotDash", "dashDotDotHeavy", "wave",
+                          "wavyHeavy", "wavyDouble"}:
+                result["下划线"] = True
+            else:
+                result["下划线"] = NA
         color = node.find(W+"color")
         if color is not None:
             result["颜色"] = attr(color, "val", NA)
@@ -91,13 +110,52 @@ def char_format(layers, fonts):
     return result
 
 
+def char_counts(run):
+    chars = Counter()
+    for item in run.findall(W + "t"):
+        for ch in item.text or "":
+            if not ch.isspace():
+                script = ("西文" if ch.isascii() else "中文" if unicodedata.east_asian_width(ch)
+                          in {"W", "F", "H"} else "高位西文")
+                chars[script] += 1
+    return chars
+
+
+def profile(paragraphs):
+    """按非空白字符计算。语言字段只统计其实际使用字符。"""
+    result = {key: Counter() for key in ("中文", "西文", "高位西文", "字号", "行距")}
+    for p in paragraphs:
+        for group in p["文字格式"]:
+            for key, counts in result.items():
+                n = group.get(key + "字符数", group["字符数"])
+                if n:
+                    counts[p["行距"] if key == "行距" else str(group[key])] += n
+    summary = {}
+    for key, counts in result.items():
+        total = sum(counts.values())
+        top = max(counts.values(), default=0)
+        summary[key] = {"主值": sorted(k for k, n in counts.items() if n == top),
+                        "字符数": total, "分布": [{"值": k, "字符数": n, "占比%": round(100*n/total, 2)}
+                                               for k, n in counts.most_common()]}
+    return summary
+
+
 def para_format(layers):
     spacing, indent = {}, {}
     align = NA
+    controls = {}
     for node in layers:
         if node is None:
             continue
         align = value(node, "jc") or align
+        for tag in ("keepNext", "widowControl", "keepLines", "pageBreakBefore"):
+            mark = node.find(W+tag)
+            if mark is not None:
+                controls[tag] = attr(mark, "val", "1") in ON
+        if value(node, "outlineLvl") is not None:
+            controls["outlineLvl"] = value(node, "outlineLvl")
+        if node.find(W+"numPr") is not None:
+            controls["numPr"] = value(node.find(W+"numPr"), "numId") != "0"
         for name, dest in (("spacing", spacing), ("ind", indent)):
             part = node.find(W+name)
             if part is not None:
@@ -122,7 +180,7 @@ def para_format(layers):
         height = f"模式未核，原值 {line}" if line else NA
     ind = {k: scaled(v, 100, "字符") if k.endswith("Chars") else scaled(v, 20, "磅")
            for k, v in indent.items()}
-    return {"对齐": align, "缩进": ind or NA, "行距": height, "段前": space("before"), "段后": space("after")}
+    return {"分页与编号": controls, "对齐": align, "缩进": ind or NA, "行距": height, "段前": space("before"), "段后": space("after")}
 
 
 def section_info(node):
@@ -143,7 +201,10 @@ def table_info(table, props):
         if mark is not None and attr(mark, "val", "1") in ON:
             headers.append(i)
     out = {"行数": len(tr), "列宽": grid or NA, "宽度": NA, "对齐": NA, "布局": NA,
-           "重复标题行": headers}
+           "重复标题行": headers, "禁跨页断行": [
+               i for i, row in enumerate(tr, 1)
+               if attr(row.find(W+"trPr/"+W+"cantSplit"), "val", "1") in ON
+               and row.find(W+"trPr/"+W+"cantSplit") is not None]}
     borders = {}
     for node in props:
         out["对齐"] = value(node, "jc") or out["对齐"]
@@ -238,13 +299,18 @@ def inspect_doc(path, start, limit, selected=None):
             group = formats.setdefault(key, {"首次文字段序": i if runs else "仅段落标记",
                         "字符样式继承": style_info(styles, chars) or NA, "出现次数": 0, **fmt})
             group["出现次数"] += 1
+            counts = char_counts(run) if runs else Counter()
+            group["字符数"] = group.get("字符数", 0) + sum(counts.values())
+            for script in ("中文", "西文", "高位西文"):
+                key = script+"字符数"
+                group[key] = group.get(key, 0) + counts[script]
         samples.append({"段号": count, "节号": section, "位置": context,
                         "段落样式继承": style_info(styles, ids) or NA, **props,
                         "文字格式": list(formats.values())})
     last = doc.find(W+"body/"+W+"sectPr")
     if last is not None:
         sections.append({"节号": len(sections)+1, "末段": count, **section_info(last)})
-    return {"总段数": count, "节": sections or NA, "表格": tables, "取样段落": samples}
+    return {"总段数": count, "节": sections or NA, "表格": tables, "取样段落": samples, "取样分布": profile(samples)}
 
 
 def pair_spec(spec):
@@ -263,8 +329,12 @@ def compare_pair(src, dst, pair):
         if para is None:
             return {}
         result = {k: para[k] for k in ("对齐","缩进","段前","段后","行距")}
-        for k in ("中文", "西文", "高位西文", "字号", "粗体", "颜色"):
+        for k in ("中文", "西文", "高位西文", "字号", "粗体", "倾斜", "下划线", "颜色"):
             result[k] = sorted({str(group[k]) for group in para["文字格式"]})
+        for key, data in profile([para]).items():
+            if key != "行距":
+                result["主"+key] = data["主值"]
+                result[key+"占比%"] = sorted((x["值"], x["占比%"]) for x in data["分布"])
         section = next((s for s in doc["节"] if isinstance(s,dict) and s["节号"] == para["节号"]), {})
         for k in ("纸宽","纸高","页边距"):
             result[k] = section.get(k, NA)
@@ -309,7 +379,7 @@ def main():
                 output[label] = "未核，无法读取标准 DOCX。请检查文件、加密、XML 大小与格式。"
                 status = 2
     if args.pair and not status:
-        output["说明"].append("按指定段号比较文字格式取值集合和段、节属性。未比较格式在文字中的顺序或占比。差异含未核线索，不能判断合规。")
+        output["说明"].append("按指定段号比较文字格式取值集合、主值、非空白字符占比和段、节属性。分语言按实际字符粗分，不比文字顺序。差异含未核线索，不能判断合规。")
         output["指定段落比对"] = [compare_pair(output["源稿"], output["成稿"], p) for p in args.pair]
         if any("错误" in row for row in output["指定段落比对"]):
             status = 2
