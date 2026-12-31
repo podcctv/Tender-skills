@@ -2,6 +2,29 @@
 
 维护者只在 `podcctv/Tender-skills` 的 `workbuddy-low-altitude-policy` 分支修改 `workbuddy/low-altitude-policy/`。Gitee 的 `Flanker/low-altitude-policy` 使用独立的 `main` 历史，根目录内容与前述子目录完全一致。Gitee 端不应单独编辑文件。用户安装、检查与更新只访问 Gitee，仓库首页有可复制的 WorkBuddy 安装提示词。
 
+## 发布完成的判定
+
+每次更新此技能均须完成两端发布。单独推送 GitHub 后仍应核查 Gitee。任一远端未回读、版本不符或线上升级失败，都按“发布未完成”处理。交付时记录两个提交号、版本、压缩包 SHA-256 和两次升级检查结果。不把本地自检、同步计划、队列已触发或单个平台发布作为成功凭据。
+
+- GitHub 的政策专用分支是源码基准。Gitee main 仅含该子目录，继续使用独立提交历史。两个平台只做快进更新，不向维护者索取明文凭据。
+- 打包一次。已有发行版通过 ZIP 内全部文件、安装器和版本清单与源码逐项对照。禁止同版换包、移除旧包、降低分发版本或覆盖 Gitee 独立提交。
+- 验收先比较两个远端 Git 树，再匿名读取 Gitee 发行清单、安装器与 ZIP。最后在一次性临时目录使用原版 1.3.1 更新器执行两次在线 `preflight`。首次应返回 `updated`，再次应返回 `current`。两次均须命中预期版本、自检通过、保留本地附加文件并核实全部受管文件。不会碰维护者的真实 WorkBuddy 目录。
+
+## 已推送 GitHub 时补发
+
+在干净的完整克隆中，切到指定分支最新提交，进入 `workbuddy/low-altitude-policy`。运行以下命令之一。补发使用 GitHub 已有的压缩包，不会递增版本或重建 ZIP。重复运行会跳过内容相同的一端。Windows 也可使用 `py -3`。
+
+```console
+python -I -B -X utf8 tools/publish.py --sync-existing
+python -I -B -X utf8 tools/publish.py --verify-only
+```
+
+第一条核对 GitHub 最新提交、检查发行文件、运行测试并用当前系统 Git 凭据补发到 Gitee，随后执行线上验收。第二条只读核对已发布的两端和自动升级。`--plan-mirror` 会在本地生成可审查的 Git 对象与两条本地引用，不推送。工作区有改动或分支落后时使用新临时克隆，不要清除在做的工作。
+
+## 自动补发与本机授权
+
+日常发布优先使用下文的双平台发布命令。GitHub 上的自动补发工作流仅在专用分支启用 `.github/workflows/workbuddy-policy.yml` 时生效。推送政策子目录或工作流文件会触发校验。Gitee 已对齐时无需写权限。若仍有差异，GitHub Actions 需配置名称为 `GITEE_TOKEN` 的仓库机密，使用有该目标仓库推送权限的身份。仅在受信任的维护者能够修改相关工作流和代码时启用。凭据只用于推送步骤，不写入 Git 地址或项目文件。未配置时该步骤明确报错。可在已授权的原电脑用 `--sync-existing` 补齐后重跑该次检查。旧任务若发现 GitHub 已有新提交，应改查最新提交的运行结果。
+
 ## 发布一次
 
 使用 Python 3.10 以上版本和 Git。两个 HTTPS 仓库均需推送权限。使用系统的 Git 凭据管理器登录，不要把密码或令牌写入脚本、远程地址或版本库。源仓库的 origin 应为 `https://github.com/podcctv/Tender-skills.git`。

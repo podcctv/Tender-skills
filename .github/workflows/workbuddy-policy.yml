@@ -1,0 +1,84 @@
+name: WorkBuddy policy release to Gitee
+on:
+  push:
+    branches: [workbuddy-low-altitude-policy]
+    paths:
+      - 'workbuddy/low-altitude-policy/**'
+      - '.github/workflows/workbuddy-policy.yml'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: workbuddy-policy-publication
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    if: github.repository == 'podcctv/Tender-skills' && github.ref == 'refs/heads/workbuddy-low-altitude-policy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_CONFIG_NOSYSTEM: "1"
+      SOURCE_URL: https://github.com/podcctv/Tender-skills.git
+      TARGET_URL: https://gitee.com/Flanker/low-altitude-policy.git
+      SKILL_DIR: workbuddy/low-altitude-policy
+    steps:
+      - name: Validate the published GitHub snapshot and plan a fast-forward
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet -b workbuddy-low-altitude-policy
+          git remote add origin "$SOURCE_URL"
+          git fetch --no-tags origin refs/heads/workbuddy-low-altitude-policy
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --quiet -B workbuddy-low-altitude-policy "$GITHUB_SHA"
+          git config --local user.name 'Policy Release'
+          git config --local user.email 'policy-release@users.noreply.github.com'
+          cd "$SKILL_DIR"
+          python3 -I -B -X utf8 tools/publish.py --plan-mirror
+          base=$(git rev-parse refs/policy-mirror/base)
+          ready=$(git rev-parse refs/policy-mirror/ready)
+          if [[ "$base" != "$ready" ]]; then
+            echo 'needs_push=true' >> "$GITHUB_OUTPUT"
+          fi
+        id: plan
+
+      - name: Push only the independently rooted policy subtree
+        if: steps.plan.outputs.needs_push == 'true'
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GITEE_TOKEN" ]]; then
+            echo '::error::Gitee authorization missing. Set GITEE_TOKEN or run tools/publish.py --sync-existing with the local Git credential manager, then retry.'
+            exit 1
+          fi
+          base=$(git rev-parse refs/policy-mirror/base)
+          ready=$(git rev-parse refs/policy-mirror/ready)
+          test "$(git show -s --format=%P "$ready")" = "$base"
+          test "$(git rev-parse "$ready^{tree}")" = "$(git rev-parse "$GITHUB_SHA:$SKILL_DIR")"
+          test "$(git ls-remote --exit-code "$SOURCE_URL" refs/heads/workbuddy-low-altitude-policy | cut -f1)" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code "$TARGET_URL" refs/heads/main | cut -f1)" = "$base"
+          export GIT_ASKPASS="$RUNNER_TEMP/policy-askpass"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          umask 077
+          cat > "$GIT_ASKPASS" <<'ASK'
+          #!/bin/sh
+          case "$1" in
+            "Username for 'https://gitee.com'"*) printf '%s\n' Flanker ;;
+            "Password for 'https://Flanker@gitee.com'"*) printf '%s\n' "$GITEE_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASK
+          chmod 700 "$GIT_ASKPASS"
+          LC_ALL=C git -c credential.helper= -c http.followRedirects=false -c core.hooksPath=/dev/null push --no-follow-tags "$TARGET_URL" "$ready:refs/heads/main"
+
+      - name: Confirm both trees and test two anonymous WorkBuddy preflights
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SKILL_DIR"
+          python3 -I -B -X utf8 tools/publish.py --verify-only
