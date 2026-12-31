@@ -1882,6 +1882,49 @@ def _issue_ledger(rows,people,by_event):
     return known
 
 
+def _issue_cause(item):
+    location=item['位置']
+    if item['代码']=='CLI_ERROR':
+        location=re.sub(r' 发生[0-9]{8}T[0-9]{6}Z$','',location)
+    return _fp([item['类别'],item['环节'],item['代码'],item['摘要'],location])
+
+
+def _issue_hotspots(state,task=None,limit=12):
+    """Aggregate verified observations only. No names, evidence or free text in this view."""
+    advice={
+        'HTTP_403':'核实官方入口与访问权限，查看公开附件或公报副本',
+        'HTTP_429':'按站点提示退避，保留断点并降低频率',
+        'AUTOMATION_RATE_LIMITED':'核对客户端限额与实际运行记录，等待原计划恢复',
+        'WEB_RECEIPT_MISSING':'先核原票、上传回执和远端节点，禁止重传',
+        'SPACE_TREE_CONFLICT':'暂停目录写入，核实目录快照与操作记录',
+    }
+    stages={
+        '回写':'对照原请求、总表和目标空行，核对写入许可后再处理',
+        '回读':'完整重读总表并比对原请求，确认前禁止重写',
+        '定时':'核对实际触发记录与失败原因，保留原计划',
+        '巡检':'核对运行号、窗口状态与剩余队列，避免重复结束',
+        '上传':'核对上传票和远端文件，传输结果不明时禁止重传',
+        '下载':'核实官方来源、附件链接和访问条件',
+        '分页':'复核分页记录和末页或时间边界证据',
+    }
+    groups={}
+    for row,item in state['异常明细'].values():
+        if (task and row['任务号']!=task) or item['类别'] not in ('报错','异常'):continue
+        key=(item['类别'],item['环节'],item['代码'],_issue_cause(item))
+        stamp=_board_deadline(row['时间'])
+        group=groups.setdefault(key,dict(count=0,rows=set(),tasks=set(),last=stamp))
+        group['count']+=1
+        group['rows'].add(row['记录号'])
+        if row['任务号']:group['tasks'].add(row['任务号'])
+        group['last']=max(group['last'],stamp)
+    ranked=sorted(groups.items(),key=lambda pair:pair[0])
+    ranked.sort(key=lambda pair:(pair[1]['count'],pair[1]['last']),reverse=True)
+    return [dict(类别=kind,环节=stage,代码=code,原因组=cause[:12],事件数=g['count'],
+                 记录行数=len(g['rows']),涉及任务数=len(g['tasks']),最近时间=g['last'].isoformat(),
+                 建议=advice.get(code,stages.get(stage,'按事件号回查原始记录，复核对应环节的输入与权限')))
+            for (kind,stage,code,cause),g in ranked[:max(0,limit)]]
+
+
 def _issue_report(state,task,path):
     import html
     rows=[(r,i) for r,i in state['异常明细'].values() if not task or r['任务号']==task]
@@ -1894,19 +1937,73 @@ def _issue_report(state,task,path):
            '| 类别 | 环节 | 代码 | 次数 |','|---|---|---|---:|']
     for (kind,stage,code),n in counts.most_common():
         lines.append(f'| {kind} | {stage} | {code} | {n} |')
-    lines+=['','## 逐项复盘','','| 时间 | 任务及轮次 | 地区 | 执行人 | 版本 | 分类 | 环节及代码 | 位置 | 摘要 | 下一步 | 事件号 |',
-            '|---|---|---|---|---|---|---|---|---|---|---|']
+    hotspots=_issue_hotspots(state,task)
+    record_count=len({r['记录号'] for r,_ in rows})
+    lines+=['','## 异常热点','',
+            '按类别、环节、代码、脱敏摘要和位置分组，列出事件数最多的前 12 组。已恢复记录和审计提示不计入热点。'
+            '原因组用于定位相似记录，相同的脱敏文本可能对应不同的实际原因。最近时间取该组最新记录的时间。','',
+            '| 类别 | 环节 | 代码 | 原因组 | 事件数 | 记录行数 | 涉及任务数 | 最近时间 | 建议 |',
+            '|---|---|---|---|---:|---:|---:|---|---|']
+    for group in hotspots:lines.append('| '+' | '.join(map(cell,group.values()))+' |')
+    lines+=['','## 逐项复盘','','| 时间 | 任务及轮次 | 地区 | 执行人 | 版本 | 分类 | 环节及代码 | 原因组 | 位置 | 摘要 | 下一步 | 事件号 |',
+            '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for row,x in rows:
         values=[row['时间'],(row['任务号']+' 第'+row['轮次']+'轮') if row['任务号'] else '工作空间',
                 row['地区'],row['操作端'],json.loads(row['数据'])['版本'],x['类别'],x['环节']+' '+x['代码'],
                 x['位置'],x['摘要'],x['下一步'],x['事件号']]
+        values.insert(7,_issue_cause(x)[:12] if x['类别'] in ('报错','异常') else '')
         lines.append('| '+' | '.join(map(cell,values))+' |')
     _board_check(path and path.suffix.lower()=='.md','请指定全新 Markdown 文件')
     with _guard_path(path).open('x',encoding='utf-8') as f:f.write('\n'.join(lines)+'\n')
-    return {'文件':str(path),'异常分类':dict(total),'明细数':len(rows)}
+    return {'文件':str(path),'异常分类':dict(total),'明细数':len(rows),'异常记录行数':record_count,
+            '合包减少行数':len(rows)-record_count,'异常热点':hotspots}
 
 
-def _record_issues(con,binding,job,inputs,known,*,checkpoint=False):
+def _issue_seal(con,scope):
+    """After an export pass no old packet may be regrouped, even if its file disappears."""
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_drafts'").fetchone():
+        con.execute('DELETE FROM issue_drafts WHERE scope=?',(scope,))
+
+
+def _issue_bundle(con,scope,root,source,who,job,item,now,version):
+    """Only regroup local CLI drafts in the writer transaction, never a legacy or exported packet."""
+    run,reason=source
+    epoch=int(now.timestamp())
+    active=con.execute('SELECT lease,until_at FROM runs WHERE scope=?',(scope,)).fetchone()
+    if not active or active[1]<=epoch or (run and run!=active[0]):return None
+    family=_fp([active[0],who,job.get('记录号'),job.get('任务号'),job.get('轮次'),version,_issue_cause(item),reason])
+    con.execute('CREATE TABLE IF NOT EXISTS issue_drafts(scope TEXT,family TEXT,rid TEXT,first_at INTEGER,'
+                'PRIMARY KEY(scope,family))')
+    con.execute('DELETE FROM issue_drafts WHERE scope=? AND (first_at<? OR first_at>?)',(scope,epoch-180,epoch))
+    draft=con.execute('SELECT d.rid,d.first_at,q.rowdata FROM issue_drafts d JOIN issue_outbox q '
+                      'ON q.scope=d.scope AND q.rid=d.rid WHERE d.scope=? AND d.family=?',(scope,family)).fetchone()
+    items=[item]
+    first=epoch
+    if draft:
+        rid,started,data=draft
+        try:
+            _board_data(data)
+            row=json.loads(data)
+            old=json.loads(row['数据'])['明细']
+            if (row['记录号']==rid and re.fullmatch('E[0-9a-f]{32}',rid)
+                    and not os.path.lexists(root/_auto_name(row))
+                    and 1<=len(old)<12 and row==_issue_event(who,job,old,row['时间'],version)
+                    and started<=_board_deadline(row['时间']).timestamp()<=epoch
+                    and all(_issue_cause(x)==_issue_cause(item) and _issue_item(x)==x and
+                            con.execute('SELECT digest FROM issue_keys WHERE scope=? AND item=?',
+                                        (scope,x['事件号'])).fetchone()==(_fp(x),) for x in old)):
+                items=old+[item]
+                first=started
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError,RecursionError):
+            pass  # Leave any damaged packet intact for review.
+        if len(items)>1:
+            con.execute('DELETE FROM issue_outbox WHERE scope=? AND rid=?',(scope,rid))
+    row=_issue_event(who,job,items,now.isoformat(),version)
+    con.execute('INSERT OR REPLACE INTO issue_drafts VALUES(?,?,?,?)',(scope,family,row['记录号'],first))
+    return row
+
+
+def _record_issues(con,binding,job,inputs,known,*,checkpoint=False,cli=None):
     """Stable observation IDs survive retries, acknowledgements and changes of task head."""
     who=binding['成员名']
     scope=_auto_scope(binding)
@@ -1936,7 +2033,11 @@ def _record_issues(con,binding,job,inputs,known,*,checkpoint=False):
     pending=list(items.values())
     for offset in range(0,len(pending),12):
         part=pending[offset:offset+12]
-        row=_issue_event(who,job,part,_board_time().isoformat(),version)
+        row=None
+        if cli and len(pending)==1 and part[0]['代码']=='CLI_ERROR':
+            root,source,now=cli
+            row=_issue_bundle(con,scope,root,source,who,job,part[0],now,version)
+        if not row:row=_issue_event(who,job,part,_board_time().isoformat(),version)
         _board_row(row,set())
         con.executemany('INSERT INTO issue_keys VALUES(?,?,?)',[(scope,x['事件号'],_fp(x)) for x in part])
         con.execute('INSERT INTO issue_outbox VALUES(?,?,?)',(scope,row['记录号'],json.dumps(row,ensure_ascii=False)))
@@ -2017,12 +2118,42 @@ def _checkpoint_issues(folder,job):
                            item['状态'],'摘要前缀 '+item['摘要值'][:16],'先核实远端原件和旧回执，禁止重传')
 
 
+def _issue_owner_proof(root,binding,rows,index):
+    """Recovery after a crash between writer commit and removal from the local outbox."""
+    import sqlite3
+    from contextlib import closing
+    db=root/'board-writer.sqlite3'
+    for suffix in ('','-wal','-shm','-journal'):_guard_path(Path(str(db)+suffix))
+    if not db.exists():return False
+    row=rows[index]
+    with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True,timeout=10)) as writer:
+        writer.execute('PRAGMA trusted_schema=OFF')
+        found=writer.execute("SELECT proof FROM attempts WHERE tab=? AND rid=? AND state='confirmed'",
+                             (_fp(binding['表标识']),row['记录号'])).fetchone()
+    n=index+2
+    return found==(_fp([binding['子表标识'],binding['节点'],f'A{n}:R{n}',_fp(rows[:index]),row]),)
+
+
+def _issue_ack(con,binding,row):
+    """Only a fully matched local packet may be retired. Keep its durable deduplication key."""
+    scope=_auto_scope(binding)
+    rid=row['记录号']
+    _auto_subject(row,binding['成员名'])
+    _board_check(row['类型']=='异常','仅能核对异常包')
+    found=con.execute('SELECT rowdata FROM issue_outbox WHERE scope=? AND rid=?',(scope,rid)).fetchone()
+    if found is None:return 0
+    _board_data(found[0])
+    _board_check(json.loads(found[0])==row,'异常包与总表回读内容不符，保留待核')
+    return con.execute('DELETE FROM issue_outbox WHERE scope=? AND rid=? AND rowdata=?',
+                       (scope,rid,found[0])).rowcount
+
+
 def _issue_sync(a,binding,rows,state,root,con,result):
     """A separate delivery lane never prevents a claim, renewal, recovery or receipt check."""
     who=binding['成员名']
     scope=_auto_scope(binding)
     known=state['异常明细']
-    seen={r['记录号']:r for r in rows if r['类型']=='异常'}
+    seen={r['记录号']:i for i,r in enumerate(rows) if r['类型']=='异常'}
     job=result.get('任务') or state['现状'].get(getattr(a,'task',None))
     if not job and a.action in ('finish','tick','resume'):
         live=[t for t in state['现状'].values() if t['执行端']==who and t['状态']=='执行中']
@@ -2049,16 +2180,32 @@ def _issue_sync(a,binding,rows,state,root,con,result):
     if result.get('失效待核'):
         _record_issues(con,binding,job or {},[dict(事件号='retired-'+key,环节='投递',类别='异常',
                        代码='STALE_REQUEST',摘要='已隔离失效请求',位置=key[:16],下一步='按当前任务头核对真实成果') for key in result['失效待核']],known)
-    for rid,row in seen.items():
-        if row['操作端']==who:
-            con.execute('DELETE FROM issue_outbox WHERE scope=? AND rid=?',(scope,rid))
-    queued=con.execute('SELECT rowdata FROM issue_outbox WHERE scope=? ORDER BY rowid',(scope,)).fetchall()
+    registered=state['人员'].get(who)==binding['节点']
+    owner=binding['角色']=='负责人'
+    if registered:
+        for (rid,) in con.execute('SELECT rid FROM issue_outbox WHERE scope=?',(scope,)).fetchall():
+            if rid not in seen:continue
+            index=seen[rid]
+            if owner and not _issue_owner_proof(root,binding,rows,index):
+                result['异常同步提醒']='已见异常行，但本机写入尚未确认，保留原包待核，禁止重发'
+                continue
+            try:
+                _issue_ack(con,binding,rows[index])
+            except (ValueError,TypeError,KeyError,RecursionError):
+                result['异常同步提醒']='本机异常包与总表回读内容不符，保留待核，禁止重写'
+    _issue_seal(con,scope)
+    queued=con.execute('SELECT rid,rowdata FROM issue_outbox WHERE scope=? ORDER BY rowid',(scope,)).fetchall()
     if queued:
         result['异常待回读包数']=len(queued)
-        if state['人员'].get(who)==binding['节点'] and not (binding['角色']=='负责人' and writer_pending(binding)):
-            for (body,) in queued:
+        if registered and not (owner and writer_pending(binding)):
+            for rid,body in queued:
+                if rid in seen:continue
                 try:
-                    packet=_auto_export(root,binding,json.loads(body))
+                    _board_data(body)
+                    event=json.loads(body)
+                    _board_check(event['记录号']==rid and event['类型']=='异常','异常包记录号不符')
+                    _auto_subject(event,who)
+                    packet=_auto_export(root,binding,event)
                 except (ValueError,OSError,TypeError,KeyError):
                     result['异常同步提醒']='本机部分异常包损坏，保留原件待核，禁止重建或伪报成功'
                     continue
@@ -2069,7 +2216,7 @@ def _issue_sync(a,binding,rows,state,root,con,result):
     return result
 
 
-def _offline_issue(work,inputs,task=None,head=None):
+def _offline_issue(work,inputs,task=None,head=None,*,cli_source=None):
     """Local-only fallback during transport outages. Export requires a fresh authenticated read."""
     from contextlib import closing
     root,node=_collab_home()
@@ -2084,7 +2231,17 @@ def _offline_issue(work,inputs,task=None,head=None):
             job=json.loads(last[0])
             _board_check(job['记录号']==head and job['任务号']==task and job['执行端']==ident['成员名'],
                          '历史任务不符，不得代报')
-        return {'状态':'仅本机留存，等待在线核对','新增异常数':_record_issues(con,ident,job,inputs,{})}
+        cli=None
+        if cli_source is not None and len(inputs)==1:
+            now=_board_time()
+            msg=inputs[0]
+            where=msg['位置'].strip()+' 发生'+now.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+            summary=_safe_note(msg['摘要'],151)
+            if (_safe_note(where,70)==where and len(summary)<=150
+                    and summary not in ('未提供','敏感或复杂内容已省略')):
+                inputs=[dict(msg,位置=where)]
+                cli=(root,cli_source,now)
+        return {'状态':'仅本机留存，等待在线核对','新增异常数':_record_issues(con,ident,job,inputs,{},cli=cli)}
 
 
 def _capture_error(a,error):
@@ -2102,7 +2259,10 @@ def _capture_error(a,error):
         reason=str(error) if type(error) is ValueError else type(error).__name__
         msg=dict(事件号='cli-'+secrets.token_hex(12),环节=stage,代码='CLI_ERROR',
                  摘要=reason,位置=a.cmd+' '+str(getattr(a,'action','')),下一步='核实原始报错和输入，按当前权限重试')
-        try:_offline_issue(work,[msg],getattr(a,'task',None),getattr(a,'head',None))
+        # Distinguish two errors reduced to the same public label. Neither the private text
+        # nor this standalone digest enters the journal, packet or report.
+        source=(getattr(a,'run',None) or '',hashlib.sha256(str(error).encode('utf-8','backslashreplace')).hexdigest())
+        try:_offline_issue(work,[msg],getattr(a,'task',None),getattr(a,'head',None),cli_source=source)
         except (ValueError,KeyError):_offline_issue(work,[msg])
     except Exception:
         print('本次异常未能自动留存，请记录脱敏摘要后补报',file=sys.stderr)
@@ -2880,7 +3040,14 @@ def board_run(a):
                 return {'本机':name,'当前':state['现状'].get(a.task),'相关记录':subset}
             return view
         if act=='verify':
-            patch=board_read(a.delta)
+            if getattr(a,'packet',None):
+                check(a.workspace and a.facts and not a.delta,'核对原包需要工作空间与本轮事实，不可混用差量')
+                owner=_auto_identity(a,inspect_only=True)
+                check(owner['成员名']==name and board_read(a.sheet)==rows,'当前绑定与快照不符')
+                patch=[_auto_incoming(a,owner,rows)]
+            else:
+                check(a.delta,'须提供原始投递包或带表头的差量')
+                patch=board_read(a.delta)
             actual={r['记录号']:r for r in rows}
             check(patch and all(actual.get(r['记录号'])==r for r in patch),'回读缺少本次记录，禁止重发或开始任务')
             for row in patch:
@@ -3016,7 +3183,7 @@ def board_parser(sub):
     p.add_argument('--timeout-minutes',type=int,default=120)
     p.add_argument('--assignee')
     p.add_argument('--report',type=Path)
-    for k in ('sheet','out','data','delta','snapshot','old-snapshot'):p.add_argument('--'+k,type=Path)
+    for k in ('sheet','out','data','delta','snapshot','old-snapshot','packet','workspace','facts'):p.add_argument('--'+k,type=Path)
     for k in ('target','space-id','folder-id','name','task','to','text','area','head','result','evidence','comment'):
         p.add_argument('--'+k)
     p.add_argument('--priority',choices=('P0','P1','P2'),default='P1')
@@ -3328,8 +3495,12 @@ def _fp(data):
 
 
 def _guard_path(p):
-    if p.is_symlink() or (p.exists() and (getattr(p.lstat(),'st_file_attributes',0)&0x400
-            or not p.is_file() or p.lstat().st_nlink!=1)):
+    # SQLite removes rollback journals on commit. Inspect one consistent snapshot of this entry.
+    try:
+        st=p.lstat()
+    except FileNotFoundError:
+        return p
+    if not stat.S_ISREG(st.st_mode) or getattr(st,'st_file_attributes',0)&0x400 or st.st_nlink!=1:
         raise ValueError('本地状态文件含链接或类型异常')
     return p
 
@@ -4559,6 +4730,7 @@ def auto_write(a, binding, rows, delta):
     check(a.window, '须提供本轮实测表区记录')
     path = _guard_path(Path(a.window))
     check(path.is_file() and path.stat().st_size <= 32768, '表区记录缺失或过大')
+    window_digest = hashlib.sha256(path.read_bytes()).hexdigest()
     win = read(path)
     check(isinstance(win, dict) and all(win.get(k) == binding[k] for k in ('表标识','子表标识')),
           '表区与绑定的表或子表不符')
@@ -4575,6 +4747,7 @@ def auto_write(a, binding, rows, delta):
           and win.get('目标全空') is (not confirm), '已用范围、目标坐标或实测空行不符')
     check(all(count(win.get(k)) and win[k] >= size for k, size in (('容量行数',n),('容量列数',18))),
           '表格容量不足，请核实后再操作')
+    _rowcheck_cells(win, event if confirm else None)
     if action == 'prepare':
         _board_state(rows+[event], table)
     if action == 'resolve':
@@ -4626,6 +4799,8 @@ def auto_write(a, binding, rows, delta):
                 if confirm:
                     check(observed.timestamp() >= prior[1], '请在写入后重新读取')
                     status = '已核对整表及尾行'
+                    result.update(整表前缀已核=True,尾行18列已核=True,已核条数=1,需另造差量=False,
+                                  前缀数据行数=len(before),目标行=n,回读结果='输入回读一致')
                     if event['状态'] == '执行中' and _board_deadline(event['期限']) <= now:
                         status += '，领取已过期，不得继续执行'
                 else:
@@ -4639,7 +4814,19 @@ def auto_write(a, binding, rows, delta):
             _board_remember(table, rows)
             con.execute('INSERT OR REPLACE INTO baseline VALUES(?,?,?)',(tab,len(rows),_fp(rows)))
             if action == 'prepare':
+                check(hashlib.sha256(path.read_bytes()).hexdigest()==window_digest,'实测表区文件已变化')
+                if getattr(a,'sheet',None) and getattr(a,'facts',None):
+                    sheet_digest=hashlib.sha256(_guard_path(a.sheet).read_bytes()).hexdigest()
+                    facts=_guard_path(a.facts)
+                    facts_digest=hashlib.sha256(facts.read_bytes()).hexdigest()
+                    check(read(facts)['总表摘要']==sheet_digest and board_read(a.sheet)==rows,
+                          '许可生成前快照发生变化')
+                    result.update(快照SHA256=sheet_digest,表区SHA256=window_digest,事实SHA256=facts_digest,
+                                  目标行=n,已用区域=win['已用区域'],表区读取时间=win['读取时间'])
                 result.update(_write_payload(root, address, event, body))
+                # Keep the original proof format for existing in-flight writes and earlier clients.
+                con.execute('CREATE TABLE IF NOT EXISTS payload_checks(tab TEXT PRIMARY KEY, digest TEXT)')
+                con.execute('INSERT OR REPLACE INTO payload_checks VALUES(?,?)',(tab,_fp(result)))
     except sqlite3.Error as exc:
         raise ValueError('无法确认本机总表写入记录，请停止远端操作') from exc
     return result
@@ -4843,6 +5030,7 @@ def _auto_journal(root,binding):
         con.execute('CREATE TABLE IF NOT EXISTS grants(scope TEXT PRIMARY KEY, lease TEXT, head TEXT)')
         con.execute('CREATE TABLE IF NOT EXISTS member_segments(scope TEXT PRIMARY KEY, lease TEXT, head TEXT, until_at INTEGER)')
         con.execute('CREATE TABLE IF NOT EXISTS runs(scope TEXT PRIMARY KEY, lease TEXT, until_at INTEGER)')
+        con.execute('CREATE TABLE IF NOT EXISTS finished_runs(scope TEXT,lease TEXT,closed_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(scope,lease)) WITHOUT ROWID')
         con.execute('CREATE TABLE IF NOT EXISTS retired(scope TEXT, rid TEXT, rowdata TEXT, PRIMARY KEY(scope,rid)) WITHOUT ROWID')
         return con
     except Exception:
@@ -5100,6 +5288,11 @@ def _auto_work(a,binding,rows,state,root,con):
     active=con.execute('SELECT lease,until_at FROM runs WHERE scope=?',(scope,)).fetchone()
     safe=bool(a.run and active and active[0]==a.run and active[1]>epoch)
     if a.action=='finish':
+        receipt=con.execute('SELECT closed_at,reason FROM finished_runs WHERE scope=? AND lease=?',
+                            (scope,a.run)).fetchone()
+        if receipt:
+            return {'状态':'已结束本机本轮','运行号':a.run,'已结束':True,'重复结束':True,
+                    '结束时间戳':receipt[0],'原暂停原因':receipt[1],'总表已更改':False}
         _board_check(safe,'本轮已失效，不能结束其他轮次')
         grant=con.execute('SELECT head FROM grants WHERE scope=? AND lease=?',(scope,a.run)).fetchone()
         if grant and not _auto_pending(con,scope):
@@ -5118,8 +5311,10 @@ def _auto_work(a,binding,rows,state,root,con):
                     return {'状态':'仍有可执行项，先续查或说明暂停原因','运行号':a.run,
                             '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False}
                 break
-        con.execute('DELETE FROM runs WHERE scope=?',(scope,))
-        return {'状态':'已结束本机本轮','总表已更改':False}
+        con.execute('INSERT INTO finished_runs VALUES(?,?,?,?)',(scope,a.run,epoch,a.pause_reason or ''))
+        con.execute('DELETE FROM runs WHERE scope=? AND lease=?',(scope,a.run))
+        return {'状态':'已结束本机本轮','运行号':a.run,'已结束':True,'重复结束':False,
+                '结束时间戳':epoch,'原暂停原因':a.pause_reason or '','总表已更改':False}
     if a.action=='heartbeat':
         _board_check(safe,'本机执行窗口已过期')
         con.execute('UPDATE runs SET until_at=? WHERE scope=?',(epoch+1500,scope))
@@ -5129,6 +5324,8 @@ def _auto_work(a,binding,rows,state,root,con):
     if a.action in ('queue','resume','checkpoint','issue'):_board_check(safe,'仅本机有效执行轮可提交')
     if a.action=='tick':
         run=secrets.token_hex(16)
+        _board_check(not con.execute('SELECT 1 FROM finished_runs WHERE scope=? AND lease=?',(scope,run)).fetchone()
+                     and (not active or active[0]!=run),'本机运行号冲突，请重新巡检')
         con.execute('INSERT OR REPLACE INTO runs VALUES (?,?,?)',(scope,run,epoch+1500))
     else:run=a.run
     if a.action in ('tick','resume'):
@@ -5259,9 +5456,32 @@ def auto_run(a):
     _board_remember(binding['表标识'],rows)
     try:
         if a.action in ('prepare','confirm','resolve'):
-            return _auto_coordinator(a,binding,rows)
+            result=_auto_coordinator(a,binding,rows)
+            if (a.action=='confirm' and result.get('允许写入') is False and rows
+                    and rows[-1]['类型']=='异常' and rows[-1]['记录号']==result.get('记录号')
+                    and rows[-1]['操作端']==binding['成员名'] and state['人员'].get(binding['成员名'])==node):
+                # The writer has committed. A local failure must never invite a second remote append.
+                try:
+                    with closing(_auto_journal(root,binding)) as con,con:
+                        removed=_issue_ack(con,binding,rows[-1])
+                        remaining=con.execute('SELECT count(*) FROM issue_outbox WHERE scope=?',
+                                              (_auto_scope(binding),)).fetchone()[0]
+                    result.update(异常已核销包数=removed,异常待回读包数=remaining)
+                except (ValueError,TypeError,KeyError,OSError,sqlite3.Error,RecursionError):
+                    result['异常同步提醒']='写入已确认，本机异常包待核，下轮按原记录核对，禁止重写总表'
+            return result
         with closing(_auto_journal(root,binding)) as con, con:
             result=_auto_work(a,binding,rows,state,root,con)
+            if result.get('重复结束'):return result
+            if a.action=='tick' and result.get('运行号'):
+                # Anchor the exact tick input in the lease transaction, before any later client edits.
+                try:
+                    data=_stable_baseline(a,binding,rows,result['运行号'])
+                    con.execute('CREATE TABLE IF NOT EXISTS run_reports(scope TEXT,lease TEXT,digest TEXT,PRIMARY KEY(scope,lease))')
+                    con.execute('INSERT INTO run_reports VALUES(?,?,?)',(_auto_scope(binding),result['运行号'],_fp(data)))
+                    a.report_baseline=data
+                except (ValueError,TypeError,KeyError,AttributeError,OSError,RecursionError,sqlite3.Error):
+                    result['报告提醒']='未取得本轮报告基线，禁止推算本轮新增行'
             if result.get('允许开工') or a.action=='checkpoint':
                 job=result.get('任务') or state['现状'].get(a.task,{})
                 if job.get('地区') and job['地区']!='统筹':
@@ -5304,11 +5524,11 @@ def auto_parser(sub):
     p.add_argument('--feedback',type=Path,action='append',default=[])
     p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint issue queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
-    for key in ('schedule','window','packet','origin','delta','data','folder','old-snapshot','snapshot'):p.add_argument('--'+key,type=Path)
+    for key in ('schedule','window','packet','origin','delta','data','folder','old-snapshot','snapshot','preflight','history'):p.add_argument('--'+key,type=Path)
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
     p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 网页转换待核 用户暂停'.split())
-    p.add_argument('--cadence',choices=('native','hourly','staggered'),default='native')
+    p.add_argument('--cadence',choices=('native','hourly','staggered'))
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
     for key in ('stopped','human'):p.add_argument('--'+key,action='store_true')
 
@@ -5320,7 +5540,7 @@ def _checkup_parser(sub):
     group=p.add_mutually_exclusive_group()
     group.add_argument('--offline',action='store_true')
     group.add_argument('--guest',action='store_true')
-    for name in ('workspace','facts','sheet','schedule','history'):
+    for name in ('workspace','facts','sheet','schedule','history','preflight','previous','report-out'):
         p.add_argument('--'+name,type=Path)
     for name in ('space-id','folder-id','table-id','tab-id','initial-id','task'):
         p.add_argument('--'+name)
@@ -5370,42 +5590,145 @@ def _checkup_db(root,name,callback):
     return result
 
 
+def _checkup_schedule_diff(data,ident,cadence):
+    """Generate expectations only from the original binding. Never export prompt text or identifiers."""
+    expected=_schedule_result(argparse.Namespace(action='plan',cadence=cadence),ident)
+    plans=expected.get('计划',[expected])
+    jobs=data.get('任务')
+    complete=data.get('清单完整') is True and isinstance(jobs,list)
+    diffs=[]
+    comparable=True
+    for i,want in enumerate(plans,1):
+        found=[j for j in jobs if isinstance(j,dict) and j.get('名称')==want['名称']] if isinstance(jobs,list) else []
+        if len(found)!=1:
+            diffs.append(dict(计划序号=i,字段='计划缺失或重名'))
+            comparable=False
+            continue
+        for field in ('工作空间','类型','周期分钟','分钟锚点','启用','提示词'):
+            if field not in want:continue
+            actual=found[0].get(field)
+            target=want[field]
+            if type(actual) is type(target) and actual==target:continue
+            diff=dict(计划序号=i,字段=field)
+            if field=='提示词':
+                if isinstance(actual,str):
+                    pos=next((j for j,(x,y) in enumerate(zip(target,actual),1) if x!=y),min(len(target),len(actual))+1)
+                    diff.update(首个差异位置=pos,实读字数=len(actual),预期字数=len(target),
+                                实读摘要=hashlib.sha256(actual.encode()).hexdigest(),
+                                预期摘要=hashlib.sha256(target.encode()).hexdigest())
+                else:comparable=False
+            diffs.append(diff)
+    return dict(清单完整=complete,已核实=False,差异列表=diffs,
+                提示词逐字一致=not any(d['字段']=='提示词' for d in diffs) if comparable else None)
+
+
+def _checkup_run_kind(row):
+    aliases={'scheduled':'定时','定时':'定时','missed':'补跑','补跑':'补跑','manual':'手动','手动':'手动'}
+    kinds={aliases.get(row[k],'未知') for k in ('触发来源','runKind') if k in row}
+    _board_check(len(kinds)<=1,'运行来源映射不符')
+    return next(iter(kinds),'未知')
+
+
+def _checkup_error_code(row,state):
+    # Only exact structured client codes qualify. Never search a free-form error message.
+    codes={row[k] for k in ('错误码','错误代码','errorCode','error_code') if row.get(k)}
+    error=row.get('error')
+    if isinstance(error,dict) and error.get('code'):codes.add(error['code'])
+    allowed=('automation-rate-limited','restart_interrupted')
+    if error in allowed:codes.add(error)
+    _board_check(len(codes)<=1 and all(isinstance(c,str) for c in codes),'错误码冲突')
+    code=next(iter(codes),'')
+    _board_check(not code or state!='成功','成功记录与错误码冲突')
+    return code if code in allowed else '其他' if code else '未提供'
+
+
+def _checkup_streak(records,minutes):
+    # Streaks apply only to observed scheduled launches, ordered by start time, not by completion.
+    ordered=sorted(records,key=lambda x:x[0],reverse=True)
+    _board_check(len({r[0] for r in ordered})==len(ordered),'定时开始时间重叠，无法确定顺序')
+    failed=[r for r in ordered if r[1]=='失败']
+    ok=[r for r in ordered if r[1]=='成功']
+    limited=[r for r in failed if r[4]=='automation-rate-limited']
+    nfail=len(list(itertools.takewhile(lambda r:r[1]=='失败',ordered)))
+    nlimit=len(list(itertools.takewhile(lambda r:r[4]=='automation-rate-limited',ordered[:nfail])))
+    long_gap=sum((x[0]-y[0]).total_seconds()>90*minutes for x,y in zip(ordered,ordered[1:])) if minutes else None
+    out=dict(定时次数=len(ordered),定时成功次数=len(ok),定时失败次数=len(failed),定时限流次数=len(limited),
+             连续定时失败次数=nfail,连续定时限流次数=nlimit,定时长间隔数=long_gap,
+             定时同秒失败次数=sum(r[0].replace(microsecond=0)==r[3].replace(microsecond=0) for r in failed),
+             定时零时长失败次数=sum(r[0]==r[3] for r in failed),
+             最近定时成功开始=ok[0][0].isoformat() if ok else None,
+             最近定时失败开始=failed[0][0].isoformat() if failed else None,
+             最近定时限流开始=limited[0][0].isoformat() if limited else None)
+    if not ordered:
+        return dict(out,恢复提示='样本内无定时记录，请核对历史范围和客户端触发记录')
+    start,state,_,finish,code=ordered[0]
+    out.update(最近定时开始=start.isoformat(),最近定时状态=state,
+               最近定时结束=finish.isoformat() if finish else None,最近定时错误码=code if state=='失败' else None)
+    if nlimit:
+        out['恢复提示']=('连续多次限流。' if nlimit>1 else '最近一次定时限流。')+(
+            '保留原计划，核实客户端限额与恢复通知。勿频繁重试或增设计划。待下次正常定时启动后核实任务头、租期和断点。')
+    elif state=='失败':
+        out['恢复提示']=('客户端报告重启中断。' if code=='restart_interrupted' else '')+(
+            '核实最近失败记录及未决写入。保留断点，下一次有效巡检先按原任务头核权。')
+    elif state=='成功':
+        out['恢复提示']='最近定时记录成功，另核技能执行、任务进展及总表回执'
+    else:
+        out['恢复提示']='请核实客户端终态及执行窗口，禁止抢占或重复触发'
+    return out
+
+
 def _checkup_history(path,plan):
     result={'已见定时触发':None,'已见定时成功':None,'说明':'本轮未提供运行记录'}
     if not path:return result
     data=_auto_observation(path)
     end=_board_deadline(data['读取时间'].replace('Z','+00:00'))
+    now=_board_time()
     ids=plan['任务标识列表']
     records=data.get('运行记录')
     _board_check(isinstance(records,list) and len(records)<=10000 and
                  all(isinstance(r,dict) and r.get('任务标识') in ids for r in records),'运行记录来源不匹配')
-    seen=set();triggered=[];manual=unknown=missed=0
+    period=[_board_deadline(data[k].replace('Z','+00:00')) if k in data else None for k in ('统计开始','统计结束')]
+    lo,hi=period
+    _board_check((not lo or lo<=(hi or end)) and (not hi or hi<=end),'统计时间窗不符')
+    seen=set()
+    starts=[]
+    triggered=[]
+    kinds=Counter()
     for r in records:
         token=r.get('运行标识')
         _board_check(present(token) and token not in seen,'无运行标识或记录重复')
         seen.add(token)
         start=_board_deadline(r['开始时间'].replace('Z','+00:00'))
-        _board_check(start<=end and start<=_board_time(),'运行时间超前')
-        if r.get('触发来源')=='手动':
-            manual+=1
-        elif r.get('触发来源') in ('补跑','missed'):
-            missed+=1
-        elif r.get('触发来源')!='定时':
-            unknown+=1
-        else:
-            state=r.get('状态')
-            _board_check(state in ('执行中','成功','失败','取消','未知'),'运行状态不明')
-            if state in ('成功','失败','取消'):
-                finish=_board_deadline(r['结束时间'].replace('Z','+00:00'))
-                _board_check(start<=finish<=end and finish<=_board_time(),'运行结束时间不符')
-            triggered.append((start,state,r['任务标识']))
+        _board_check((not lo or start>=lo) and start<=(hi or end) and start<=now,'运行时间超出统计范围')
+        starts.append(start)
+        kind=_checkup_run_kind(r)
+        kinds[kind]+=1
+        if kind!='定时':continue
+        state=r.get('状态')
+        _board_check(state in ('执行中','成功','失败','取消','未知'),'运行状态不明')
+        if state in ('成功','失败') and r.get('success') is not None:
+            _board_check(r['success'] is (state=='成功'),'原始运行状态与映射矛盾')
+        finish=None
+        if state in ('成功','失败','取消') or r.get('结束时间'):
+            finish=_board_deadline(r['结束时间'].replace('Z','+00:00'))
+            _board_check(start<=finish<=end and finish<=now and state!='执行中','运行结束时间不符')
+        code=_checkup_error_code(r,state)
+        triggered.append((start,state,r['任务标识'],finish,code))
+    complete=bool(lo and hi and data.get('清单完整') is True and data.get('hasMore',False) is False
+                  and data.get('分页完整',True) is True
+                  and count(data.get('总条数')) and data['总条数']==len(records))
     result.update(已见定时触发=bool(triggered),已见定时成功=any(t[1]=='成功' for t in triggered),
-                  手动次数=manual,补跑次数=missed,来源不明次数=unknown,定时次数=len(triggered),
+                  手动次数=kinds['手动'],补跑次数=kinds['补跑'],来源不明次数=kinds['未知'],
                   有定时记录的计划数=len({t[2] for t in triggered}),预期计划数=len(ids),
-                  说明='仅统计提供的客户端记录。手动和来源不明不计定时，运行成功不证明任务提交。')
-    if triggered:
-        latest=max(triggered,key=lambda x:x[0])
-        result.update(最近定时开始=latest[0].isoformat(),最近定时状态=latest[1])
+                  历史范围完整=complete,统计开始=lo.isoformat() if lo else None,统计结束=hi.isoformat() if hi else None,
+                  样本总数=len(records),读取时间=end.isoformat(),
+                  最早记录开始=min(starts).isoformat() if starts else None,最晚记录开始=max(starts).isoformat() if starts else None,
+                  范围说明='仅在所报时间窗内，清单声明完整且总条数一致' if complete else '范围或分页完整性未确认，只能按已提供记录统计',
+                  说明='连续次数仅按样本内定时开始顺序。补跑、手动及来源不明均不计定时，运行成功不证明任务提交。')
+    result.update(_checkup_streak(triggered,plan.get('周期分钟')))
+    result['按计划']=[dict(计划序号=i,**_checkup_streak([r for r in triggered if r[2]==key],plan.get('单项周期分钟')))
+                      for i,key in enumerate(ids,1)]
+    _board_check(_auto_observation(path)==data,'历史快照变化')
     return result
 
 
@@ -5434,9 +5757,12 @@ def _checkup_progress(con,binding,job,rows):
     detail={'执行窗口占用':busy,'待回读事件':con.execute('SELECT count(*) FROM outbox WHERE scope=?',(scope,)).fetchone()[0]}
     detail.update(异常待回读包数=None,窗口口径='本机租约占用与客户端运行状态分别核实')
     if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_outbox'").fetchone():
-        queued={r[0] for r in con.execute('SELECT rid FROM issue_outbox WHERE scope=?',(scope,))}
-        known={r['记录号'] for r in rows}
-        detail.update(异常待回读包数=len(queued),异常包总表已见数=len(queued & known),异常包总表未见数=len(queued - known))
+        queued=dict(con.execute('SELECT rid,rowdata FROM issue_outbox WHERE scope=?',(scope,)))
+        known={r['记录号']:r for r in rows}
+        common=known.keys() & queued.keys()
+        same=sum(known[k]==json.loads(queued[k]) for k in common)
+        detail.update(异常待回读包数=len(queued),异常包总表已见数=len(common),异常包总表未见数=len(queued)-len(common),
+                      异常包内容一致数=same,异常包同号冲突数=len(common)-same)
     if busy:
         detail['断点']='正在巡检，仅旁路读取，不核算变化中的批次'
         return detail
@@ -5484,6 +5810,8 @@ def _checkup_progress(con,binding,job,rows):
 
 
 def _checkup(a):
+    if a.offline or a.guest:
+        _board_check(not any(getattr(a,k,None) for k in ('report_out','previous','preflight')),'报告参数仅供已绑定端核对')
     if a.offline:
         _board_check(not any((a.sheet,a.facts,a.workspace,a.task,a.schedule,a.history)),'离线自检不读取团队或本机绑定信息')
         return _checkup_offline()
@@ -5529,18 +5857,25 @@ def _checkup(a):
             return con.execute("SELECT count(*) FROM attempts WHERE tab=? AND state='pending'",(tab,)).fetchone()[0]
         result['待确认写入数']=_checkup_db(root,'board-writer.sqlite3',writer)
     if a.schedule:
+        result['计划核对']={'已核实':False,'提示词逐字一致':None,'差异列表':[]}
         try:
+            original=_auto_observation(a.schedule)
+            result['计划核对']=_checkup_schedule_diff(original,ident,a.cadence)
             plan=_schedule_result(argparse.Namespace(action='scheduled',cadence=a.cadence,schedule=a.schedule),ident)
+            _board_check(not result['计划核对']['差异列表'] and original==_auto_observation(a.schedule),'计划回读变化')
+            result['计划核对']['已核实']=True
             result['定时计划']={k:plan[k] for k in ('状态','模式','周期分钟','下次运行时间')}
-        except (ValueError,OSError,TypeError,AttributeError,KeyError):
+        except (ValueError,OSError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
             result['定时计划']='清单、启用、提示词、时间或周期不符。保留原计划，不自动补建'
+            if result['计划核对']['提示词逐字一致'] is False:
+                result['定时计划']='客户端原始提示词与本机绑定预期不符，请核对差异位置，禁止改写提示词重放'
         else:
             try:result['运行记录']=_checkup_history(a.history,plan)
-            except (ValueError,OSError,TypeError,AttributeError,KeyError):
+            except (ValueError,OSError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
                 result['运行记录']='记录不完整、冲突或时点不符，未确认真实定时触发'
     _board_check(_auto_observation(a.facts)==facts and board_read(sheet)==rows and
                  hashlib.sha256(sheet.read_bytes()).hexdigest()==facts['总表摘要'],'核对期间快照已变化，请重新回读')
-    return result
+    return _stable_check(a,result,rows,state)
 
 
 def main():
@@ -5591,6 +5926,8 @@ def main():
     _columns_parser(sub)
     _scenes_parser(sub)
     _pulse_parser(sub)
+    _rowcheck_parser(sub)
+    _stable_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -5617,11 +5954,13 @@ def main():
         elif a.cmd=='columns':info=_columns_run(a)
         elif a.cmd=='scenes':info=_scenes_run(a)
         elif a.cmd=='pulse':info=_pulse_run(a)
+        elif a.cmd=='rowcheck':info=_rowcheck_run(a)
+        elif a.cmd=='stability':info=_stable_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
         elif a.cmd=='board':info=board_run(a)
-        elif a.cmd=='auto':info=auto_run(a)
+        elif a.cmd=='auto':info=_stable_auto(a,auto_run(a))
         elif a.cmd=='incident':info=_offline_issue(a.workspace,_issue_inputs(a.data),a.task,a.head)
         elif a.cmd=='legacy':info={**legacy_review(a.folder),'关联疑点':legacy_links(a.folder)}
         elif a.cmd=='hash':info=[file_facts(a.folder,p) for p in a.relative]
@@ -5642,13 +5981,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()

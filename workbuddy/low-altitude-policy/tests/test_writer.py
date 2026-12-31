@@ -71,6 +71,23 @@ class WriterTests(unittest.TestCase):
             self.assertNotIn('数据行',result)
         self.assertRaises(ValueError,self.call)
 
+    def test_transient_journal_metadata_is_observed_once(self):
+        from types import SimpleNamespace
+        import stat
+        journal=self.root/'board-writer.sqlite3-journal'
+        journal.touch()
+        first=journal.lstat()
+        with patch.object(Path,'lstat',side_effect=[first,FileNotFoundError()]) as probe:
+            self.assertEqual(batch._guard_path(journal),journal)
+            self.assertEqual(probe.call_count,1)
+            self.assertEqual(batch._guard_path(journal),journal)
+        for mode,links,flags in [(stat.S_IFLNK,1,0),(stat.S_IFREG,2,0),(stat.S_IFDIR,1,0),(stat.S_IFREG,1,0x400)]:
+            bad=SimpleNamespace(st_mode=mode,st_nlink=links,st_file_attributes=flags)
+            with patch.object(Path,'lstat',return_value=bad):
+                self.assertRaises(ValueError,batch._guard_path,journal)
+        with patch.object(Path,'lstat',side_effect=PermissionError):
+            self.assertRaises(PermissionError,batch._guard_path,journal)
+
     def test_two_writers_and_unknown_outcome(self):
         self.observe()
         other = self.make_claim(75)

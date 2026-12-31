@@ -243,6 +243,8 @@ python -I -B scripts/batch.py board index --sheet S --table-id T --task A --head
 
 ## 六、首次接入与本地自动协作
 
+**1.13.1 操作顺序**　沿用既有计划和唯一负责人，不改提示词。先读文末“负责人单行写表复核”“巡检稳定性与本机报告”。正常开工用本次预检原输出 `auto tick --preflight P0`。每行先用 `rowcheck locate --sheet S --step prepare` 辅助定位，独立实测 X。取得当次 prepare 原输出 G 后，发送前须用 `rowcheck payload --workspace W --sheet S --facts F --grant G --window X` 复核原件。若失败，停止发送并按在途流程核对。仅使用原许可一次。整表回读后用原 P 或 D 确认。核实“整表前缀已核”和“尾行18列已核”。如需独立复验，本机发起的原包可直接用 `board verify --table-id I --sheet N --workspace W --facts F2 --packet P`，原管理差量沿用 `--delta D`。禁止手工拼表头。成功结束后读取运行报告，禁止反复调用 finish 冲队列。保留旧记录，已确认的本人异常原包按绑定自动核销。连续限流查实际计划与运行记录，禁止修改计划或绕开限制。
+
 ### 首次绑定与本机定时巡检
 
 以下步骤由 WorkBuddy 在当前授权账号和独立工作目录内完成。首次接入使用负责人交付的空间、根目录、表、子表四个稳定标识和初始化记录号，禁止从陌生表自取记录号充当授权。同一节点只绑定一个账号，即使更换工作目录或总表也不能切换账号。

@@ -25,7 +25,7 @@ def packaged_sources():
     # assets and the CLI at build time without eval, runtime extraction or new dependencies.
     additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
     additions.update({'scripts/pagecheck.py','references/pagecheck.md'})
-    modules=('territory','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse')
+    modules=('territory','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','stability')
     additions.update({'scripts/'+n+'.py' for n in modules}|{'references/'+n+'.md' for n in modules})
     names={p.relative_to(SRC).as_posix() for p in u.tree_paths(SRC) if p.is_file()}
     u.require(names==u.PUBLIC|additions,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')

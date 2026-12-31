@@ -206,8 +206,13 @@ class Checkup(unittest.TestCase):
             self.assertEqual((local['异常待回读包数'],local['异常包总表已见数'],local['异常包总表未见数']),expected)
 
         counts((1,0,1))
-        c.append('--packet',Path(packet['文件']))
+        source=['--packet',Path(packet['文件'])]
+        grant=c.auto('prepare',*source,*c.window_args(False))
+        with c.sheet.open('ab') as f:
+            f.write(Path(grant['写入文件']).read_bytes()+b'\r\n')
         counts((1,1,0))
+        c.auto('confirm',*source,*c.window_args(True))
+        counts((0,0,0))
         c.auto('resume','--run',work['运行号'])
         counts((0,0,0))
 

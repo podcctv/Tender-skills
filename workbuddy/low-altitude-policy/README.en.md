@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.13.1
+
+[Local run reports](src/low-altitude-policy/references/stability.md) track version evidence, new rows and queues. They separate scheduled runs, missed runs and manual launches. A repeated close returns the original receipt. The owner can [check one pending row](src/low-altitude-policy/references/rowcheck.md) before sending and verify the original packet after readback. Short bursts of the same CLI error retain individual event IDs and times in one packet. Try `python -IB scripts/batch.py stability selftest` offline.
+
 ## Release 1.13.0
 
 Use [browser evidence](src/low-altitude-policy/references/browserproof.md) and [column review](src/low-altitude-policy/references/columns.md) to reconcile authorized same-origin downloads, listing boundaries and missing attachments. [Local scene review](src/low-altitude-policy/references/scenes.md) separates supplier capabilities and buyer needs. [Incremental analysis](src/low-altitude-policy/references/pulse.md) compares saved snapshots and tracks deadlines, missing sources and unverified daily links. Start with `python -IB scripts/batch.py pulse demo --out demo` in a new private location. No new scheduler or team writes are required.
