@@ -1,0 +1,12 @@
+**/__pycache__/
+*.pyc
+**/cases-zj.json
+.env*
+*.xlsx
+*.csv
+*.pdf
+*.docx
+*.log
+*.backup
+*.bak
+*.tmp
