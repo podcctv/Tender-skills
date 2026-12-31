@@ -5266,6 +5266,7 @@ def main():
     _learn_parser(sub)
     _supply_parser(sub)
     _trace_parser(sub)
+    _market_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -5287,6 +5288,7 @@ def main():
         elif a.cmd=='gapscan':info=_gap_run(a)
         elif a.cmd=='learn':info=_learn_run(a)
         elif a.cmd=='trace':info=_trace_run(a)
+        elif a.cmd=='market':info=_market_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
@@ -5312,13 +5314,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()
