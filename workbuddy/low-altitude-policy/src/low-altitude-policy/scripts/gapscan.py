@@ -369,7 +369,12 @@ def _gap_web_advice(recovery,files,paths,by_sha):
                   '原回执、网页导出件和原件分别核对摘要','上传者、原传输已结束及自动转换事实',
                   '180 秒内重新读取完整目录、总表及转换凭据']
             step='先查原始平台回包或活动记录。各项有据核实后，用原发送运行号和本轮任务头办理单件 isolate'
-        if body and code=='WEB_CONVERSION_CHECK':
+        if (r.get('角色映射') or {}).get('格式')=='body-to-attachments-2' and code=='WEB_CONVERSION_CHECK':
+            todo.extend(['逐项核对同版共享网页的原始附件序号、名称、定位、完整性及公开许可',
+                         '保留完整上传日志，核对同一条记录中的原暂存路径、节点、请求号、成功状态及原大小',
+                         '核实共享载体已核与内嵌清单摘要，先按原发送凭据执行 verify-web'])
+            step='核对共享页面和完整原始回执。保持各附件独立，先 PDF 后一份合页 ZIP，禁止将网页计为独立附件原件'
+        elif body and code=='WEB_CONVERSION_CHECK':
             todo.extend(['核对旧正文转为同版 PDF 的 HTML 附件，须明确原始附件序号和名称',
                          '独立上传 JSON 内同条记录的完整节点、请求号、uploaded 状态、原字节及本批正文暂存路径'])
             step='先核历史正文暂存件与独立原回执，使用原正文路径和原发送运行号，不改变当前 PDF 及附件'
@@ -381,7 +386,7 @@ def _gap_web_advice(recovery,files,paths,by_sha):
 
 
 def _gap_receipt(folder,rel,uid,stage,size,expected_sha):
-    """Bind a single original artifact-library record to the actual staged local file."""
+    """Bind one unique transfer in the byte-for-byte original artifact-library log."""
     def require(ok):
         if not ok:raise ValueError
     def unique(items):
@@ -408,25 +413,49 @@ def _gap_receipt(folder,rel,uid,stage,size,expected_sha):
         require(local['路径'].startswith('续查/待上传/') and local['大小']==size)
         paths={path_key(local['路径']),path_key(str(folder.resolve()/local['路径']))}
         keys=('path','filePath','localPath','sourcePath','artifactPath','localFilePath','fullPath','absolutePath')
-        stack=[(data,(),False)]
-        found=False
-        while stack:
-            obj,parents,multiple=stack.pop()
+        # Each record supplies its own fields. Only an actual mapping key may supply
+        # a path, never a path field in an ancestor or a neighboring record.
+        records=[]
+        def collect(obj,mapped=()):
+            start=len(records)
             if isinstance(obj,list):
-                stack.extend((item,parents,multiple or len(obj)!=1) for item in obj)
+                counts=[collect(item,mapped) for item in obj]
+                if any(counts):require(all(counts))
             elif isinstance(obj,dict):
-                if 'nodeId' in obj or 'requestId' in obj or obj.get('status')=='uploaded':
-                    require(not found and not multiple and obj.get('status')=='uploaded'
-                            and obj.get('nodeId')==uid and type(obj.get('size')) is int and obj['size']==size
-                            and present(obj.get('requestId')))
-                    names=parents+tuple(obj[k] for k in keys if k in obj)
-                    require(names and all(path_key(name) in paths for name in names))
-                    found=True
-                for k,v in obj.items():
-                    if isinstance(v,(dict,list)):
-                        mapped=parents+(k,) if '/' in k or '\\' in k else parents
-                        stack.append((v,mapped,multiple))
-        require(found)
+                fields=tuple(obj[k] for k in keys if k in obj)
+                if (fields or 'nodeId' in obj or 'requestId' in obj or obj.get('status')=='uploaded'
+                        or mapped and ('status' in obj or 'size' in obj)):
+                    records.append((obj,mapped+fields))
+                for key,val in obj.items():
+                    if isinstance(val,(dict,list)):
+                        if '/' in key or '\\' in key:
+                            count=collect(val,(key,))
+                            if path_key(key) in paths:require(count==1)
+                        else:
+                            # A mapping key binds its value, not a nested field of that value.
+                            collect(val)
+            return len(records)-start
+        collect(data)
+        matches=[]
+        requests=[]
+        for obj,names in records:
+            node,req=obj.get('nodeId'),obj.get('requestId')
+            if present(req):requests.append(req.strip())
+            labels=[path_key(name) for name in names]
+            if node==uid or any(label in paths for label in labels):
+                require(node==uid and present(req) and obj.get('status')=='uploaded'
+                        and type(obj.get('size')) is int and obj['size']==size
+                        and labels and all(label in paths for label in labels))
+                matches.append(req.strip())
+            else:
+                # Failed or incomplete unrelated transfers may lack size/status.
+                # Require a separate path or two independent identifiers.
+                require(not isinstance(node,str) or node.strip()!=uid)
+                # A malformed spelling can block a match but never establish one.
+                require(not any(os.path.normpath(label.strip()) in paths for label in labels))
+                independent=any(os.path.dirname(label) and os.path.basename(label) for label in labels)
+                require(independent or (present(node) and present(req)))
+        require(len(matches)==1 and requests.count(matches[0])==1)
         return True
     except (AttributeError,KeyError,OSError,RuntimeError,TypeError,ValueError,OverflowError):
         raise ValueError('原上传记录须唯一匹配节点、请求标识、已上传状态、原大小和本批暂存路径，请核原始回执') from None

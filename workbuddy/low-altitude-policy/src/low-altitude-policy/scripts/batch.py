@@ -1267,6 +1267,7 @@ def _team_file(folder, row, is_attachment):
 def team_candidates(folder, data):
     import zipfile
     items, skipped, parents, seen = [], [], {}, set()
+    shared=Counter((str(r.get('版本号')),str(r.get('摘要值')).lower()) for r in data['附件'])
     for table, key in [('文件版本','版本号'), ('附件','附件号')]:
         attachment = table == '附件'
         rows = data[table]
@@ -1293,6 +1294,8 @@ def team_candidates(folder, data):
                     name = '正文_'+label
                 facts, url, ext = _team_file(folder, r, attachment)
                 sha = facts['摘要值']
+                if attachment and ext in ('.htm','.html') and shared[str(vid),sha]>1:
+                    name='附件_内嵌附件合页'
                 if not attachment:
                     parents[vid] = (dest,legacy)
                 if sha in seen:
@@ -1369,8 +1372,78 @@ def _archive_paths(target,obj):
     return path(obj['相对目录']),path(obj.get('旧相对目录',obj['相对目录']))
 
 
+def _web_members(doc,items):
+    """Validate public, individually addressable members. Do not publish local IDs or locators."""
+    if not isinstance(items,list) or not 2<=len(items)<=32:
+        raise ValueError('合页须有 2 至 32 个可独立定位的附件')
+    ids=set();positions=set();keys=set()
+    for member in items:
+        if not isinstance(member,dict) or set(member)!={'附件标识','政策键','定位摘要'}:
+            raise ValueError('合页成员字段异常')
+        tag=member['附件标识']
+        marker=_policy_attachment(tag)
+        if not marker or len(tag)>160:raise ValueError('须逐件核实原始序号与名称')
+        _board_text(tag)
+        number=marker.split('|',1)[0]
+        pos=member['定位摘要']
+        identity=policy_key({**doc,'附件标识':tag})
+        if (number in ids or identity in keys or member['政策键']!=identity
+                or not isinstance(pos,str) or not re.fullmatch('[0-9a-f]{64}',pos) or pos in positions):
+            raise ValueError('合页内附件序号、身份或定位不唯一')
+        ids.add(number);keys.add(identity);positions.add(pos)
+    if items[0]['附件标识']!=doc.get('附件标识'):
+        raise ValueError('合页首项与索引锚点不一致')
+
+
+def _web_manifest_digest(role):
+    return _fp([role[k] for k in ('格式','原正文路径','附件路径','原摘要','正文摘要','内嵌附件')])
+
+
+def _web_group(folder,rows,parent,obj):
+    """One physical HTML, several independently reviewed attachment locations, one PDF parent."""
+    key=obj['摘要值']
+    def same(row):return str(row.get('摘要值') or '').lower()==key
+    members=[r for r in rows['附件'] if same(r)]
+    if any(same(v) for v in rows['文件版本']):
+        raise ValueError('同一摘要同时用作正文，禁止按附件改认')
+    if len(members)==1:return None
+    parent_rows=[r for r in rows['附件'] if r.get('版本号')==parent['版本号']]
+    if (not 2<=len(members)<=32 or not count(parent.get('应取附件数'))
+            or parent['应取附件数']!=len(parent_rows)):
+        raise ValueError('同摘要附件须逐项核实同版清单和应取附件数')
+    items=[]; aliases=[]
+    ids=Counter(a.get('附件号') for a in rows['附件'])
+    for a in sorted(members,key=lambda x:str(x.get('附件号'))):
+        tag=a.get('附件标识')
+        if (a.get('版本号')!=parent['版本号'] or not present(a.get('附件号')) or ids[a['附件号']]!=1
+                or a.get('公开归档') is not True or a.get('状态')!='已核'
+                or not present(a.get('定位')) or not present(tag) or not _policy_attachment(tag)):
+            raise ValueError('合页每项须同版、有唯一编号和附件标识、已核、获准公开并有定位')
+        kind=str(a.get('角色') or '')+' '+a['定位']
+        if re.search('独立|另行下载|单独文件|另附文件|非内嵌|非嵌入',re.sub('无独立|非独立|无单独文件','',kind)):
+            raise ValueError('合页含独立文件标记，须另核载体')
+        facts,url,ext=_team_file(folder,a,True)
+        if (ext not in ('.html','.htm') or facts['摘要值']!=key or facts['大小']!=obj['大小']
+                or facts['路径']!=obj['路径'] or _policy_url(url)!=_policy_url(obj['原文链接'])):
+            raise ValueError('合页附件的实际来源、路径、摘要或大小不一致')
+        marker=_policy_attachment(tag).split('|',1)[1]
+        name=_identity_label(a.get('名称'),'附件名称')
+        if name!=marker and name!=_identity_label(tag,'附件标识'):
+            raise ValueError('合页附件原始标识与名称不一致')
+        pos=_identity_label(a['定位'],'内嵌附件定位')
+        items.append(dict(附件标识=tag,政策键=policy_key({**parent,'原文链接':url,'附件标识':tag}),定位摘要=_fp(pos)))
+        aliases.append('附件_'+_team_label(a['名称'])+'_'+key[:24]+ext)
+    anchor=next(r for r in members if r['附件号']==obj['附件号'])
+    _web_members({**parent,'原文链接':obj['原文链接'],'附件标识':anchor['附件标识']},items)
+    return items,aliases
+
+
+def _web_member_paths(current,prior,names):
+    return sorted({p.rsplit('/',1)[0]+'/'+name for p in (current,prior) for name in names})
+
+
 def _web_aliases(row):
-    originals={row['旧归档路径'],row['新归档路径'],*row.get('原正文候选',())}
+    originals={row['旧归档路径'],row['新归档路径'],*row.get('原正文候选',()),*row.get('成员候选路径',())}
     return {name.casefold() for path in originals for name in (path,path.rsplit('.',1)[0])}
 
 
@@ -1392,13 +1465,12 @@ def _web_reclassify(folder,base,rows,obj,info,paths):
     details.update(历史发送路径=original,路径依据='原票固定路径' if pinned else '历史正文暂存，须核独立上传记录')
     try:
         key=obj['摘要值']
-        if sum(str(r.get('摘要值') or '').lower()==key for t in ('文件版本','附件') for r in rows[t])!=1:
-            raise ValueError('同一摘要存在多条正文或附件记录，暂不映射')
         parent=next(v for v in rows['文件版本'] if v['版本号']==obj['版本号'])
         annex=next(r for r in rows['附件'] if r['附件号']==obj['附件号'])
         if (annex['版本号']!=obj['版本号'] or not str(parent.get('原件路径')).lower().endswith('.pdf')
                 or _team_label(parent.get('标题'))!=label or parent['发文地区']!=base['本机归档地区']):
             raise ValueError('当前附件与同版 PDF 正文、标题或发文地区不符')
+        group=_web_group(folder,rows,parent,obj)
         marker=annex.get('附件标识')
         if not _policy_attachment(marker):raise ValueError('缺原始附件序号与名称，须核对附件标识')
         policy=policy_key({**parent,'附件标识':marker,'原文链接':obj['原文链接']})
@@ -1409,6 +1481,12 @@ def _web_reclassify(folder,base,rows,obj,info,paths):
         # Only non-secret document metadata may enter the board. No local path or private receipt.
         details['角色映射']=dict(格式='body-to-attachment-1',原正文路径=original,附件路径=current,附件标识=marker,
                                政策键=policy,正文摘要=parent['摘要值'].lower(),原摘要=key)
+        if group:
+            members,names=group
+            details['成员候选路径']=_web_member_paths(current,prior,names)
+            mapped=details['角色映射']
+            mapped.update(格式='body-to-attachments-2',内嵌附件=members)
+            mapped['内嵌清单摘要']=_web_manifest_digest(mapped)
     except (OSError,ValueError,KeyError,TypeError,StopIteration) as exc:
         details['角色缺项']=str(exc) if isinstance(exc,ValueError) else '原正文暂存、附件标识或 PDF 主件待核'
     return details
@@ -1417,13 +1495,20 @@ def _web_reclassify(folder,base,rows,obj,info,paths):
 def _web_role_link(doc,web,raw):
     """Replay both before and after an in-place directory move without changing the historical name."""
     role=web.get('角色映射')
-    if (not isinstance(role,dict) or set(role)!=set('格式 原正文路径 附件路径 附件标识 政策键 正文摘要 原摘要'.split())
-            or role['格式']!='body-to-attachment-1' or role['原摘要']!=doc['摘要值']
+    shared=isinstance(role,dict) and role.get('格式')=='body-to-attachments-2'
+    fields=set('格式 原正文路径 附件路径 附件标识 政策键 正文摘要 原摘要'.split())
+    if shared:fields.update(('内嵌附件','内嵌清单摘要'))
+    if (not isinstance(role,dict) or set(role)!=fields
+            or not (shared or role['格式']=='body-to-attachment-1') or role['原摘要']!=doc['摘要值']
             or not re.fullmatch('[a-f0-9]{64}',str(role['正文摘要'])) or role['正文摘要'] in
             (doc['摘要值'],doc['封装摘要'],web.get('摘要值'),web.get('凭据摘要'))
             or role['附件路径']!=raw or not _policy_attachment(role['附件标识'])
             or role['附件标识']!=doc.get('附件标识') or policy_key(doc)!=role['政策键']):
         return False
+    if shared:
+        _web_members(doc,role['内嵌附件'])
+        if role['内嵌清单摘要']!=_web_manifest_digest(role) or raw.rsplit('/',1)[-1]!='附件_内嵌附件合页_'+doc['摘要值'][:24]+Path(raw).suffix:
+            return False
     original=role['原正文路径']
     if not present(original) or not present(web.get('远端路径')):return False
     dest=_archive_target(original,doc['发文地区']) or original
@@ -2565,6 +2650,7 @@ def _board_state(rows,table):
         if area!='统筹' and row['状态']!='已通过':
             check(area not in regions,'同一发文地区有两项未结的采集任务，请合并或先验收 '+area)
             regions[area]=task
+    pdf_anchors=set()
     for row in rows:
         if row['类型'] not in ('原件','线索'):continue
         data=json.loads(row['数据'])
@@ -2586,6 +2672,12 @@ def _board_state(rows,table):
               and doc.get('已核') is True and count(doc.get('大小')) and doc['大小']>0
               and doc['远端路径'].startswith(setup['目标']+'/') and not any(x in ('','.','..') for x in doc['远端路径'].split('/')),'禁止异区入库或缺少文件标识和摘要')
         _check_archive_doc(doc)
+        anchor=tuple(doc.get(f) or '' for f in ('发文地区','制发机关','标题','本件文号'))
+        role=doc.get('网页派生',{}).get('角色映射',{})
+        if role.get('格式')=='body-to-attachments-2':
+            check((anchor,role['正文摘要']) in pdf_anchors,'合页缺少已登记的同版 PDF 正文')
+        if not doc.get('附件标识') and doc['远端路径'].lower().endswith('.pdf'):
+            pdf_anchors.add((anchor,doc['摘要值']))
         catalog.setdefault(k,[]).append(row)
     for seq in catalog.values():
         entries=list(chain(seq))
@@ -3335,7 +3427,13 @@ def _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths):
     aliases=_web_aliases(old)
     if old.get('原正文候选'):
         expected='WEB_PACKAGE_PENDING' if key in base['已隔离网页'] else 'WEB_CONVERSION_CHECK'
-        if (not old.get('角色映射') or info.get('正文转附件已核') is not True or
+        role=old.get('角色映射') or {}
+        if role.get('格式')=='body-to-attachments-2':
+            if (info.get('共享载体已核') is not True or info.get('内嵌清单摘要')!=role['内嵌清单摘要']):
+                raise ValueError('须独立核对同页各附件位置、原名、完整性及本轮清单摘要')
+        elif info.get('正文转附件已核') is not True:
+            raise ValueError('历史正文与当前附件映射未核清，禁止隔离')
+        if (not role or
                 _gap_web_advice([old],files,paths,by_sha)[0]['建议代码']!=expected):
             raise ValueError('历史正文与当前附件映射未核清，禁止隔离')
     if (not _web_matches(item,info) or item['摘要值']==key
@@ -3363,18 +3461,34 @@ def _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths):
     if dst.exists():
         if read(dst)!=record:raise ValueError('隔离记录有变化，禁止覆盖')
     elif key in base['已隔离网页']:raise ValueError('同一原件已经关联其他网页，禁止重复隔离')
-    else:write(dst,record)
+    if a.action=='verify-web':
+        return dict(状态='转换凭据已核对',已隔离=dst.exists(),允许上传=False,已登记原件=False,
+                    内嵌附件数=len(web.get('角色映射',{}).get('内嵌附件',[])),凭据摘要=transfer['摘要值'])
+    if not dst.exists():write(dst,record)
     return {'状态':'已隔离派生网页，原件仍待封装核验','网页派生':web,'允许上传':False,'已登记原件':False}
 
 
 def _team_choices(records,index,by_sha):
     choices={}
+    # Resolve an embedded member to its shared physical copy for comparison only.
+    lookup=dict(index)
+    ambiguous=set()
+    for doc in index.values():
+        role=doc.get('网页派生',{}).get('角色映射',{})
+        if role.get('格式')!='body-to-attachments-2':continue
+        _check_archive_doc(doc)
+        for member in role['内嵌附件'][1:]:
+            member_key=member['政策键']
+            if member_key in lookup:
+                ambiguous.add(member_key)
+            else:
+                lookup[member_key]={**doc,'附件标识':member['附件标识']}
     for row in records:
         k=policy_key(row)
         if k in choices:
             if row!=choices[k][0]:raise ValueError('同一政策的观测或来源冲突，先合并核对')
             continue
-        old=index.get(k)
+        old=lookup.get(k)
         item={'政策键':k,'标题':row['标题'],'附件标识':row.get('附件标识','')}
         if old:
             action,why=compare_source(row,old)
@@ -3393,6 +3507,7 @@ def _team_choices(records,index,by_sha):
             same=by_sha[row['源摘要'].lower()][0]
             action,why='复用','团队内已有同摘要字节，仅复核并关联索引'
             item.update(文件标识=same['文件标识'],摘要值=same['摘要值'])
+        if k in ambiguous:action,why='待核身份','合页成员与另一独立索引重叠，核实范围和时点'
         item.update(处置=action,原因=why)
         choices[k]=(row,item)
     return choices
@@ -3509,7 +3624,7 @@ def collab_run(a,plan,rows):
     known=_known_webs(root,team,files,snap['索引'])
     unknown=sorted(set(unknown)-{r['文件标识'] for r in known.values()})
     base.update(本机归档地区=region,任务号=a.task,领取记录=a.head,未入索引=unknown,已隔离网页=known)
-    if a.action=='isolate':
+    if a.action in ('isolate','verify-web'):
         return _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths)
     if unknown and a.action not in ('settle','plan','release','done'):
         raise ValueError('存在未入索引原件，先对账，禁止重复采集或上传')
@@ -3599,8 +3714,23 @@ def collab_run(a,plan,rows):
                          and role.get('附件标识')==identity.get('附件标识') and role.get('原摘要')==source
                          and str(parent.get('摘要值')).lower()==role.get('正文摘要'),
                          '隔离后主件或附件身份已变，须按原记录复核')
-            if a.action=='upload':
-                relatives={v.casefold() for raw in (path[:-4],previous[:-4],role['原正文路径'],
+            raw_obj={**obj,'文件名':obj['文件名'][:-4]}
+            group=_web_group(folder,rows,parent,raw_obj)
+            members=[]
+            if role.get('格式')=='body-to-attachments-2':
+                _board_check(group and group[0]==role.get('内嵌附件') and _web_manifest_digest(role)==role.get('内嵌清单摘要'),
+                             '隔离后合页清单、位置或摘要变化，禁止继续')
+                members=_web_member_paths(path,previous,group[1])
+                main={**parent,'附件标识':'','附件号':''}
+                known_pdf=index.get(policy_key(main))
+                _board_check(known_pdf and known_pdf['摘要值']==role['正文摘要'] and
+                             known_pdf['远端路径'].lower().endswith('.pdf') and
+                             all((known_pdf.get(f) or '')==(main.get(f) or '') for f in ('发文地区','制发机关','标题','本件文号')),
+                             '须先核对同版 PDF 主件并完成索引登记')
+            elif group:
+                raise ValueError('隔离后单件改为共享载体，须复核原始映射')
+            if a.action=='upload' or members:
+                relatives={v.casefold() for raw in (*members,path[:-4],previous[:-4],role['原正文路径'],
                              _archive_target(role['原正文路径']) or role['原正文路径']) for v in (raw,raw.rsplit('.',1)[0])}
                 _board_check(paths & relatives=={known[source]['远端路径'].casefold()},'隔离后的网页或附件路径冲突')
         if a.action in ('settle','reopen'):
@@ -5248,7 +5378,7 @@ def main():
             for k in ('sheet','table-id','task','head'):q.add_argument('--'+k)
             q.add_argument('--auto-run')
             q.add_argument('--snapshot');q.add_argument('--candidates')
-            q.add_argument('--action',default='plan',choices=['init','plan','take','confirm','done','release','upload','settle','reopen','isolate'])
+            q.add_argument('--action',default='plan',choices=['init','plan','take','confirm','done','release','upload','settle','reopen','isolate','verify-web'])
             q.add_argument('--kind',choices=['栏目','抓取'],default='抓取')
             q.add_argument('--key');q.add_argument('--run');q.add_argument('--file')
             q.add_argument('--no-inflight', action='store_true');q.add_argument('--conversion')
