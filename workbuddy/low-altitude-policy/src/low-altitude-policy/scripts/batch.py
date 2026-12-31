@@ -5379,7 +5379,7 @@ def _checkup_history(path,plan):
     records=data.get('运行记录')
     _board_check(isinstance(records,list) and len(records)<=10000 and
                  all(isinstance(r,dict) and r.get('任务标识') in ids for r in records),'运行记录来源不匹配')
-    seen=set();triggered=[];manual=unknown=0
+    seen=set();triggered=[];manual=unknown=missed=0
     for r in records:
         token=r.get('运行标识')
         _board_check(present(token) and token not in seen,'无运行标识或记录重复')
@@ -5388,6 +5388,8 @@ def _checkup_history(path,plan):
         _board_check(start<=end and start<=_board_time(),'运行时间超前')
         if r.get('触发来源')=='手动':
             manual+=1
+        elif r.get('触发来源') in ('补跑','missed'):
+            missed+=1
         elif r.get('触发来源')!='定时':
             unknown+=1
         else:
@@ -5398,7 +5400,7 @@ def _checkup_history(path,plan):
                 _board_check(start<=finish<=end and finish<=_board_time(),'运行结束时间不符')
             triggered.append((start,state,r['任务标识']))
     result.update(已见定时触发=bool(triggered),已见定时成功=any(t[1]=='成功' for t in triggered),
-                  手动次数=manual,来源不明次数=unknown,定时次数=len(triggered),
+                  手动次数=manual,补跑次数=missed,来源不明次数=unknown,定时次数=len(triggered),
                   有定时记录的计划数=len({t[2] for t in triggered}),预期计划数=len(ids),
                   说明='仅统计提供的客户端记录。手动和来源不明不计定时，运行成功不证明任务提交。')
     if triggered:
@@ -5430,6 +5432,11 @@ def _checkup_progress(con,binding,job,rows):
     now=int(_board_time().timestamp())
     busy=bool(con.execute('SELECT 1 FROM runs WHERE scope=? AND until_at>?',(scope,now)).fetchone())
     detail={'执行窗口占用':busy,'待回读事件':con.execute('SELECT count(*) FROM outbox WHERE scope=?',(scope,)).fetchone()[0]}
+    detail.update(异常待回读包数=None,窗口口径='本机租约占用与客户端运行状态分别核实')
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_outbox'").fetchone():
+        queued={r[0] for r in con.execute('SELECT rid FROM issue_outbox WHERE scope=?',(scope,))}
+        known={r['记录号'] for r in rows}
+        detail.update(异常待回读包数=len(queued),异常包总表已见数=len(queued & known),异常包总表未见数=len(queued - known))
     if busy:
         detail['断点']='正在巡检，仅旁路读取，不核算变化中的批次'
         return detail
@@ -5502,7 +5509,7 @@ def _checkup(a):
     job=state['现状'].get(a.task) if a.task else own[0] if len(own)==1 else None
     _board_check(not job or ident['角色']=='负责人' or job['执行端']==ident['成员名'],'成员只核对分配给自己的任务')
     result=dict(检查方式='已绑定端只读比对',角色=ident['角色'],多人协作=ident['多人协作'],本人已登记=ident['已登记'],
-                总表数据行=len(rows),待发布数=len(state['待发']),索引记录数=len(state['索引头']),
+                总表数据行=len(rows),总表含表头行数=len(rows)+1,总表摘要=facts['总表摘要'],待发布数=len(state['待发']),索引记录数=len(state['索引头']),
                 本人在办数=len(own),任务状态=job['状态'] if job else '未匹配或需指定具体任务',
                 总表已更改=False,允许开工=False,允许直接写总表=False,定时计划='未提供清单',运行记录='未核实')
     if job:
@@ -5580,6 +5587,10 @@ def main():
     _supply_parser(sub)
     _trace_parser(sub)
     _market_parser(sub)
+    _browser_parser(sub)
+    _columns_parser(sub)
+    _scenes_parser(sub)
+    _pulse_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -5602,6 +5613,10 @@ def main():
         elif a.cmd=='learn':info=_learn_run(a)
         elif a.cmd=='trace':info=_trace_run(a)
         elif a.cmd=='market':info=_market_run(a)
+        elif a.cmd=='browser':info=_browser_run(a)
+        elif a.cmd=='columns':info=_columns_run(a)
+        elif a.cmd=='scenes':info=_scenes_run(a)
+        elif a.cmd=='pulse':info=_pulse_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
@@ -5627,13 +5642,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()

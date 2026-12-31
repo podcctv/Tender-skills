@@ -13,6 +13,12 @@
 
 ## 功能特性
 
+### 1.13.0 栏目核对与持续商机分析
+
+- [浏览器单件取证](src/low-altitude-policy/references/browserproof.md)核对授权公开页面的同源附件，从响应到本地字节逐件比对。[栏目树核验](src/low-altitude-policy/references/columns.md)区分目录边界与文件完整性，支持无分页列表、子栏目、时间边界和补查队列。
+- [场景清单](src/low-altitude-policy/references/scenes.md)区分供给和需求。[商机增量](src/low-altitude-policy/references/pulse.md)对照多期静止批次，保留阶段、金额、证据及评级变化，单列临期跟进与未归档日报。离线试跑用 `python -IB scripts/batch.py pulse demo --out 本地演练`。
+- 负责人只读核对增加含表头行数、快照摘要、补跑次数和异常待回读包数。原定时计划、团队账本格式和网页撤下后的审批规则不变。
+
 ### 1.12.2 已隔离网页撤下后的续办与写表校验
 
 仅在原负责人确认自行删除已隔离的共享网页后，通过 `collab --action verify-retired` 对照历史导出、原上传日志、已登记 PDF 和本轮目录。核实后仅续办一份无损 ZIP。保留原票和各附件定位，历史网页不进入移动清单。所有读表端先升级。每次 `auto prepare` 获准后生成独立的无表头单行文件。请按[第六节](src/low-altitude-policy/references/batch.md)核对摘要和写入区域，重复表头须停写。
@@ -86,25 +92,25 @@
 在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
 
 <!-- release:start -->
-[下载 1.12.2 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.12.2.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[下载 1.13.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.13.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
 
 ```text
-请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.12.2。
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.13.0。
 只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
 
 1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
-https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.12.2.py?ref=main
-确认响应是文件，path 为 dist/install-1.12.2.py，encoding 为 base64。
-严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.12.2.py。
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.13.0.py?ref=main
+确认响应是文件，path 为 dist/install-1.13.0.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.13.0.py。
 仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
-https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.12.2.py
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.13.0.py
 只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
 全程校验证书，不输出签名链接。
 
 2. 计算安装器文件的 SHA-256，必须等于
 bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
 校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
-python -I -B install-1.12.2.py update --sha256 daeb36a5aae25c6556c5432c745b0472aa1f80fc11742c5c210a40f9929d5434
+python -I -B install-1.13.0.py update --sha256 f91212b233d3bf07a223e0979da56ea92f269142e7e7d281d7297b17407b27fa
 
 3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
 python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status

@@ -150,3 +150,89 @@ class Checkup(unittest.TestCase):
             self.assertTrue(r['多人协作'])
             self.assertFalse(r['允许直接写总表'])
             self.assertEqual(before,files(t.top))
+
+    def test_header_count_fingerprint_and_stale_readback(self):
+        c=self.c
+        initial=self.check()
+        c.publish()
+        current=self.check('--task',c.task)
+        rows=b.board_read(c.sheet)
+        self.assertEqual(current['总表数据行'],len(rows))
+        self.assertEqual(current['总表含表头行数'],len(rows)+1)
+        self.assertEqual(current['总表含表头行数'],initial['总表含表头行数']+1)
+        self.assertEqual(current['总表摘要'],hashlib.sha256(c.sheet.read_bytes()).hexdigest())
+        self.assertNotEqual(current['总表摘要'],initial['总表摘要'])
+        self.assertEqual(current['任务头摘要'],rows[-1]['记录号'][:10])
+        args=c.auto_args('plan')[2:]
+        facts=b.read(c.facts)
+        facts['总表摘要']=initial['总表摘要']
+        c.facts.write_text(json.dumps(facts),encoding='utf-8')
+        before=files(c.root)
+        c.cli('checkup',*args,reject=True)
+        self.assertEqual(before,files(c.root))
+
+    def test_pending_claim_is_not_an_incident(self):
+        c=self.c
+        # The publish() fixture intentionally triggers an unauthorized prepare and a CLI_ERROR.
+        delta=c.root/'clean-publish.csv'
+        c.board('publish','--task',c.task,'--to',c.actor,'--out',delta)
+        c.append('--delta',delta,'--human')
+        view=c.tick()
+        c.packet(view,'领取')
+        local=self.check('--task',c.task)['本机巡检']
+        self.assertTrue(local['执行窗口占用'])
+        self.assertEqual(local['待回读事件'],1)
+        self.assertEqual(local['异常待回读包数'],0)
+        self.assertEqual(local['异常包总表已见数'],0)
+        self.assertEqual(local['异常包总表未见数'],0)
+
+    def test_incident_visibility_before_and_after_auto_ack(self):
+        import test_incidents
+        c=self.c
+        work=c.claim()
+        # Isolate the new incident from the fixture's earlier negative authorization check.
+        for existing in work.get('异常待投递',[]):
+            c.append('--packet',Path(existing['文件']))
+        c.auto('resume','--run',work['运行号'])
+        path=c.root/'incident.json'
+        b.write(path,test_incidents.incident())
+        view=c.auto('issue','--run',work['运行号'],'--task',c.task,
+                    '--head',work['任务']['记录号'],'--data',path)
+        packet,=test_incidents.matching(view)
+
+        def counts(expected):
+            local=self.check('--task',c.task)['本机巡检']
+            self.assertEqual(local['待回读事件'],0)
+            self.assertEqual((local['异常待回读包数'],local['异常包总表已见数'],local['异常包总表未见数']),expected)
+
+        counts((1,0,1))
+        c.append('--packet',Path(packet['文件']))
+        counts((1,1,0))
+        c.auto('resume','--run',work['运行号'])
+        counts((0,0,0))
+
+    def test_latest_scheduled_failure_survives_later_manual_and_catchup_success(self):
+        args=self.clocks()
+        path=args[-1]
+        data=b.read(path)
+        old=data['运行记录'][0]
+        def run(kind,state,minutes):
+            start=self.c.now-timedelta(minutes=minutes)
+            return dict(old,运行标识='private-'+str(minutes),触发来源=kind,状态=state,
+                        开始时间=start.isoformat(),结束时间=(start+timedelta(minutes=1)).isoformat())
+        failed=run('定时','失败',30)
+        data['运行记录']=[run('手动','成功',2),failed,run('missed','成功',15),
+                          run('补跑','成功',10),run('无法确认','成功',5),old]
+        path.write_text(json.dumps(data),encoding='utf-8')
+        records=self.check(*args)['运行记录']
+        self.assertEqual((records['定时次数'],records['手动次数'],records['补跑次数'],records['来源不明次数']),(2,1,2,1))
+        self.assertTrue(records['已见定时成功'])
+        self.assertEqual(records['最近定时状态'],'失败')
+        self.assertEqual(records['最近定时开始'],failed['开始时间'])
+        self.assertNotIn('private-',json.dumps(records))
+        data['运行记录']=[r for r in data['运行记录'] if r['触发来源']!='定时']
+        path.write_text(json.dumps(data),encoding='utf-8')
+        records=self.check(*args)['运行记录']
+        self.assertFalse(records['已见定时触发'])
+        self.assertFalse(records['已见定时成功'])
+        self.assertNotIn('最近定时状态',records)

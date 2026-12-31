@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.13.0
+
+Use [browser evidence](src/low-altitude-policy/references/browserproof.md) and [column review](src/low-altitude-policy/references/columns.md) to reconcile authorized same-origin downloads, listing boundaries and missing attachments. [Local scene review](src/low-altitude-policy/references/scenes.md) separates supplier capabilities and buyer needs. [Incremental analysis](src/low-altitude-policy/references/pulse.md) compares saved snapshots and tracks deadlines, missing sources and unverified daily links. Start with `python -IB scripts/batch.py pulse demo --out demo` in a new private location. No new scheduler or team writes are required.
+
 ## Local polling and role separation
 
 Use a native 30-minute interval, or two hourly triggers only when their half-hour separation is verified. An authorized owner or collector can instead select one hourly trigger. Actual execution must be checked separately from schedule configuration. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
