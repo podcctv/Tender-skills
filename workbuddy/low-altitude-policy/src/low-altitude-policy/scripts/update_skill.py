@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import uuid
 import zipfile
@@ -32,6 +34,10 @@ BASELINE = 'bb21aa620cae8e0b363f96976dcdf504b7785e935a6e90daad45f2098cd7dd7d'
 PUBLIC = LEGACY | {'scripts/update_skill.py', 'references/updates.md'}
 MAX_ZIP = 4 * 1024 * 1024
 MAX_TOTAL = 12 * 1024 * 1024
+TASK_MARKER = '<!-- POLICY_TASK -->'
+
+class Unavailable(OSError):
+    """Both public endpoints were unreachable. Never used for integrity errors."""
 
 def require(test, message):
     if not test:
@@ -64,18 +70,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def get(relative, limit):
+def get(relative, limit, *, automatic=False):
     """Only fixed GitHub HTTPS hosts, no login, no local data or arbitrary redirects."""
     raw = f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/{PREFIX}/{relative}'
     api = f'https://api.github.com/repos/{REPO}/contents/{PREFIX}/{relative}?ref={BRANCH}'
     agent = urllib.request.build_opener(NoRedirect())
     errors = []
-    for url in (raw, api):
+    # Prefer the shorter-lived Contents response for per-task version checks.
+    endpoints = (api, raw) if automatic and relative == 'release.json' else (raw, api)
+    for url in endpoints:
         req = urllib.request.Request(url, headers={'User-Agent': 'WorkBuddy-Low-Altitude-Policy',
                                      'Accept': 'application/vnd.github.raw+json' if url==api else '*/*',
                                      'Cache-Control':'no-cache'})
         try:
-            with agent.open(req, timeout=25) as r:
+            with agent.open(req, timeout=7 if automatic else 25) as r:
                 require(r.status == 200 and r.geturl() == url, '响应异常')
                 body = r.read(limit + 1)
                 require(0 < len(body) <= limit, '响应为空或过大')
@@ -84,18 +92,33 @@ def get(relative, limit):
                 else:
                     require(isinstance(json.loads(body), dict), '未取得版本信息')
                 return body
-        except (OSError, ValueError, TimeoutError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             errors.append(str(exc))
-    raise ValueError('无法读取 GitHub 公开文件，保留原版。' + ' / '.join(errors))
+    raise Unavailable('无法读取 GitHub 公开文件，保留原版。' + ' / '.join(errors))
 
-def latest():
-    meta = json.loads(get('release.json', 16384))
+def latest(*, automatic=False):
+    meta = json.loads(get('release.json', 16384, automatic=automatic))
     require(meta.get('name') == NAME, '发行清单技能名称错误')
-    v = meta['version']
+    v = meta.get('version')
     release_version(v)
-    require(type(meta['size']) == int and 0 < meta['size'] <= MAX_ZIP, '发行包大小无效')
-    require(re.fullmatch('[0-9a-f]{64}', meta['sha256']), '无效的发行包摘要')
+    require(type(meta.get('size')) == int and 0 < meta['size'] <= MAX_ZIP, '发行包大小无效')
+    for field in ('sha256', 'updater_sha256'):
+        require(isinstance(meta.get(field), str) and re.fullmatch('[0-9a-f]{64}', meta[field]),
+                '无效的发行摘要 ' + field)
     return meta
+
+def task_body(root, expected=None):
+    """Return only the versioned task body, never re-enter the bootstrap."""
+    data = normalized((root/'SKILL.md').read_bytes())
+    if expected:
+        index=json.loads((root/INVENTORY).read_bytes())
+        require(index['version']==parse_info(data)==expected and sha(data)==index['files']['SKILL.md'],
+                '任务正文或版本已变化，请重新调用')
+    skill = data.decode('utf-8-sig')
+    require(skill.count(TASK_MARKER) == 1, '缺少唯一的任务正文标记')
+    body = skill.partition(TASK_MARKER)[2].strip()
+    require(body, '技能任务正文为空')
+    return body
 
 def linklike(p):
     try:
@@ -146,6 +169,8 @@ def extract(body, expected, stage):
                 out.write(z.read(info))
     version, extras = inventory(stage)
     require(not extras and version != '1.0.0', '发行包内容异常')
+    if release_version(version) >= (1, 1, 0):
+        task_body(stage)
     return version
 
 def smoke(root):
@@ -226,15 +251,20 @@ def locked(base):
             lock.write(b'0')
             lock.flush()
         lock.seek(0)
-        try:
-            if os.name=='nt':
-                import msvcrt
-                msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except OSError:
-            raise ValueError('另一更新正在执行，请等待完成') from None
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                if os.name=='nt':
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('另一更新正在执行，请等待完成') from None
+                time.sleep(0.1)
         yield
 
 def recover(live,backups):
@@ -245,20 +275,32 @@ def recover(live,backups):
         name=pending.read_text(encoding='ascii')
         require(re.fullmatch(r'\d{8}T\d{12}Z-[a-f0-9]{8}', name), '中断记录无效')
         backup=backups/name
+        saved=None
         if live.exists():
-            # Never replace a live directory in recovery mode.
-            version=inventory(live)[0]
-            smoke(live)
-            status='verified_after_interruption'
-        else:
+            try:
+                version=inventory(live)[0]
+                smoke(live)
+                status='verified_after_interruption'
+            except (ValueError,KeyError,TypeError,subprocess.SubprocessError):
+                # Do not destroy an interrupted installation or any local edits.
+                inventory(backup)
+                smoke(backup)
+                saved=backups/('interrupted-'+uuid.uuid4().hex)
+                live.rename(saved)
+        if not live.exists():
             version=inventory(backup)[0]
             smoke(backup)
             backup.rename(live)
+            require(inventory(live)[0]==version,'恢复后版本不一致')
+            smoke(live)
             status='restored'
         pending.unlink()
-        return dict(status=status,installed=version,target=str(live))
+        return dict(status=status,installed=version,target=str(live),preserved=str(saved) if saved else None)
 
-def execute(action, home, archive=None, expected=None):
+def execute(action, home, archive=None, expected=None, *, offline=False):
+    require(action in ('preflight','update','status','check','rollback','recover'), '未知操作')
+    require(action=='update' or not (archive or expected), '只有 update 接受文件参数')
+    require(not offline or action=='preflight', '只有 preflight 接受 --offline')
     wb = home/'.workbuddy'
     skills = wb/'skills'
     live = skills/NAME
@@ -267,9 +309,40 @@ def execute(action, home, archive=None, expected=None):
         require(not linklike(p), '路径是链接或重解析点，拒绝写入 '+str(p))
     if action == 'recover':
         return recover(live,backups)
-    require(not (backups/'.pending').exists(), '有中断记录，请执行 recover')
+    # Take the lock BEFORE comparing versions. A second task rechecks the
+    # active directory after the first finishes. Read-only modes need no writes.
+    writing = action in ('update','rollback','preflight') and not offline
+    if writing:
+        require(action != 'preflight' or live.is_dir() or backups.is_dir(), '请先安装技能')
+        backups.mkdir(parents=True,exist_ok=True)
+    with locked(backups) if writing else contextlib.nullcontext():
+        require(not (backups/'.pending').exists() and not linklike(backups/'.pending'),
+                '有中断记录，请执行 recover')
+        if action != 'preflight':
+            return operate(action, live, backups, archive, expected)
+        require(live.is_dir(), '未安装技能，无法启动任务')
+        try:
+            result = operate(action, live, backups, None, None, offline=offline)
+        except Unavailable:
+            result = operate('status', live, backups, None, None)
+            result.update(status='unavailable', warning='无法取得 GitHub 版本或安装包，本次使用已核验的本机版本')
+        active = inventory(live)[0]
+        require(active == result.get('installed', result['local']), '运行过程中技能发生变化，请重新调用')
+        instructions = task_body(live, active)
+        require(not (backups/'.pending').exists(), '正在切换版本，请稍后重新调用')
+        return {**result, 'active_version':active, 'selftest':'passed',
+                'instructions_path':str(live/'SKILL.md'), 'instructions':instructions}
+
+def operate(action, live, backups, archive, expected, *, offline=False):
     old, extras = inventory(live) if live.exists() else (None,set())
     info = dict(skill=NAME, local=old, target=str(live))
+    automatic = action == 'preflight'
+    hold = backups/'.rollback-hold'
+    if automatic:
+        require(old and release_version(old) >= (1,1,0), '请先升级到支持自动检查的版本')
+        if offline:
+            smoke(live)
+            return {**info, 'status':'offline'}
     if action == 'status':
         if old:
             smoke(live)
@@ -279,7 +352,7 @@ def execute(action, home, archive=None, expected=None):
             require(expected and archive.is_file() and archive.stat().st_size <= MAX_ZIP, '离线包及其 SHA-256 缺失或过大')
             meta = None
         else:
-            meta = latest()
+            meta = latest(automatic=automatic)
             newer = meta['version']
             info.update(remote=newer, sha256=meta['sha256'])
             require(not expected or expected == meta['sha256'], '目标摘要与当前发行版不符')
@@ -289,18 +362,27 @@ def execute(action, home, archive=None, expected=None):
             if old and release_version(newer) <= release_version(old):
                 smoke(live)
                 return {**info,'status':'current' if old==newer else 'local_newer', 'selftest':'passed'}
+            if automatic:
+                require(not linklike(hold), '回退记录路径异常')
+                if hold.exists():
+                    skipped = hold.read_text(encoding='ascii')
+                    if release_version(newer) <= release_version(skipped):
+                        smoke(live)
+                        return {**info, 'status':'held', 'skipped_through':skipped}
     else:
         require(old and backups.is_dir(), '没有可用的历史版本')
-    backups.mkdir(parents=True,exist_ok=True)
-    skills.mkdir(parents=True,exist_ok=True)
-    with locked(backups), tempfile.TemporaryDirectory(prefix='stage-',dir=backups) as tmp:
+    live.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='stage-',dir=backups) as tmp:
         stage = Path(tmp)/NAME
         stage.mkdir()
         if action=='rollback':
             choices=sorted(p for p in backups.iterdir() if re.fullmatch(r'\d{8}T\d{12}Z-[a-f0-9]{8}', p.name))
-            require(choices, '没有可回退的历史版本')
-            prior=choices[-1]
-            new, excluded=inventory(prior)
+            for prior in reversed(choices):
+                new, excluded=inventory(prior)
+                if release_version(new)<release_version(old):
+                    break
+            else:
+                raise ValueError('没有可回退的更早版本')
             for item in tree_paths(prior):
                 rel=item.relative_to(prior)
                 if item.is_file() and rel.as_posix() not in excluded:
@@ -308,13 +390,16 @@ def execute(action, home, archive=None, expected=None):
                     shutil.copy2(item,stage/rel)
         else:
             if meta:
-                body = get('dist/'+NAME+'-'+meta['version']+'.zip', MAX_ZIP)
+                body = get('dist/'+NAME+'-'+meta['version']+'.zip', MAX_ZIP, automatic=automatic)
                 require(len(body)==meta['size'], '发行包大小与清单不符')
                 expected=meta['sha256']
             else:
                 body=archive.read_bytes()
             new=extract(body,expected,stage)
             require(not meta or new==meta['version'], '版本与发行清单不一致')
+            if meta:
+                require(sha((stage/'scripts/update_skill.py').read_bytes()) == meta['updater_sha256'],
+                        '更新器摘要与发行清单不一致')
             if old and release_version(new)<=release_version(old):
                 smoke(live)
                 return {**info,'status':'current' if new==old else 'local_newer','selftest':'passed'}
@@ -327,20 +412,32 @@ def execute(action, home, archive=None, expected=None):
         if new=='1.0.0':
             require((stage/LOCAL).is_file(), '旧版自检需要本地案例，保留当前版本')
         smoke(stage)
+        if action=='rollback' and release_version(new)<release_version(old):
+            # Persist before switching so an interruption cannot silently re-enable a bad release.
+            require(not linklike(hold), '回退记录路径异常')
+            record=Path(tmp)/'hold'
+            skipped=max(old,hold.read_text(encoding='ascii'),key=release_version) if hold.exists() else old
+            record.write_text(skipped,encoding='ascii')
+            record.replace(hold)
         backup=switch(live,stage,backups,new,before)
         return {**info,'installed':new, 'status':'rolled_back' if action=='rollback' else ('updated' if old else 'installed'),
                 'backup':str(backup) if backup else None,'selftest':'passed','local_cases':LOCAL in extras}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['check','update','status','rollback','recover'])
+    p.add_argument('action',choices=['preflight','check','update','status','rollback','recover'])
+    p.add_argument('--offline',action='store_true',help='仅验证本机版本并返回任务正文，不联网')
     p.add_argument('--archive',type=Path,help='用户指定的本地 ZIP，必须同时给出 --sha256')
     p.add_argument('--sha256',help='限定发行包 SHA-256')
     args=p.parse_args()
     try:
         require(sys.version_info>=(3,10), '需要 Python 3.10 或更新版本')
-        require(args.action=='update' or not (args.archive or args.sha256), '只有 update 接受文件参数')
-        print(json.dumps(execute(args.action,Path.home(),args.archive,args.sha256),ensure_ascii=False,indent=2))
+        if args.action=='preflight':
+            installed=Path.home()/'.workbuddy'/'skills'/NAME/'scripts'/'update_skill.py'
+            require(Path(__file__).absolute()==installed, '当前不是默认个人安装位置，停止以免更新其他副本')
+            os.chdir(Path.home())
+        result=execute(args.action,Path.home(),args.archive,args.sha256,offline=args.offline)
+        print(json.dumps(result,ensure_ascii=False,indent=2))
     except (ValueError,OSError,TypeError,KeyError,RuntimeError,zipfile.BadZipFile,subprocess.SubprocessError) as e:
         print('操作未完成，请核实本机目录和备份。'+str(e),file=sys.stderr)
         return 1

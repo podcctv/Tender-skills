@@ -13,6 +13,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "low-altitude-policy"
+TASK_MARKER = "<!-- POLICY_TASK -->"
+NEW_TASK_TEXT = "Synthetic instruction for the next patch only."
 SOURCE = ROOT / "src" / NAME / "scripts" / "update_skill.py"
 SPEC = importlib.util.spec_from_file_location("update_skill", SOURCE)
 updater = importlib.util.module_from_spec(SPEC)
@@ -32,7 +34,7 @@ def pack(files):
 
 
 def next_package(files, version):
-    """Change only the patch version and the corresponding public inventory."""
+    """Build a patch with distinguishable task instructions and a matching inventory."""
     major, minor, patch = version.split(".")
     new = f"{major}.{minor}.{int(patch) + 1}"
     updated = files.copy()
@@ -42,7 +44,7 @@ def next_package(files, version):
     )
     if replacements != 1:
         raise ValueError("Expected exactly one version field")
-    updated["SKILL.md"] = skill.encode("utf-8")
+    updated["SKILL.md"] = (skill.rstrip() + "\n\n" + NEW_TASK_TEXT + "\n").encode("utf-8")
     index = json.loads(files[updater.INVENTORY])
     index["version"] = new
     index["files"]["SKILL.md"] = sha(updated["SKILL.md"].replace(b"\r\n", b"\n"))
@@ -87,6 +89,138 @@ class UpdateTests(unittest.TestCase):
         path = self.home / "fixture.zip"
         path.write_bytes(blob)
         return updater.execute("update", self.home, path, expected or sha(blob))
+
+    def serve_release(self, *, newer=False, checksum=None, archive=None):
+        """Respond to read-only requests in memory and record the resources requested."""
+        meta = self.release.copy()
+        blob = self.new if newer else self.original
+        if newer:
+            meta.update(version=self.new_version, sha256=sha(blob), size=len(blob))
+        if checksum is not None:
+            meta["sha256"] = checksum
+        package = f"dist/{NAME}-{meta['version']}.zip"
+        resources = {
+            "release.json": json.dumps(meta).encode("utf-8"),
+            package: blob if archive is None else archive,
+        }
+        prefix = (f"https://raw.githubusercontent.com/{updater.REPO}/"
+                  f"{updater.BRANCH}/{updater.PREFIX}/")
+        api_manifest = (f"https://api.github.com/repos/{updater.REPO}/contents/"
+                        f"{updater.PREFIX}/release.json?ref={updater.BRANCH}")
+        requested = []
+
+        def respond(req, timeout):
+            self.assertGreater(timeout, 0)
+            self.assertEqual(req.get_method(), "GET")
+            self.assertIsNone(req.data)
+            self.assertFalse(req.has_header("Authorization"))
+            if req.full_url == api_manifest:
+                key = "release.json"
+            else:
+                self.assertTrue(req.full_url.startswith(prefix))
+                key = req.full_url.removeprefix(prefix)
+            self.assertIn(key, resources)
+            requested.append(key)
+            response = io.BytesIO(resources[key])
+            response.status = 200
+            response.geturl = lambda: req.full_url
+            return response
+
+        self.opener.open.side_effect = respond
+        return requested
+
+    def assert_active(self, result, status, version):
+        self.assertEqual(result["status"], status)
+        self.assertEqual(result["active_version"], version)
+        self.assertEqual(updater.inventory(self.live)[0], version)
+        skill = (self.live / "SKILL.md").read_text(encoding="utf-8-sig")
+        self.assertEqual(skill.count(TASK_MARKER), 1)
+        body = skill.partition(TASK_MARKER)[2].strip()
+        self.assertTrue(body)
+        self.assertEqual(result["instructions"].strip(), body)
+        self.assertNotIn(TASK_MARKER, body)
+        self.assertNotIn("update_skill.py preflight", body)
+        self.assertEqual(NEW_TASK_TEXT in body, version == self.new_version)
+
+    def test_preflight_checks_each_task_and_downloads_only_for_upgrade(self):
+        self.install()
+        requests = self.serve_release()
+        for _ in range(2):
+            self.assert_active(updater.execute("preflight", self.home), "current", self.version)
+        self.assertEqual(requests, ["release.json", "release.json"])
+        data = self.live / updater.LOCAL
+        data.write_bytes(b'{"synthetic":7}')
+        requests = self.serve_release(newer=True)
+        self.assert_active(updater.execute("preflight", self.home), "updated", self.new_version)
+        self.assertEqual(data.read_bytes(), b'{"synthetic":7}')
+        self.assert_active(updater.execute("preflight", self.home), "current", self.new_version)
+        self.assertEqual(requests, [
+            "release.json", f"dist/{NAME}-{self.new_version}.zip", "release.json"
+        ])
+
+    def test_preflight_local_newer_skips_download(self):
+        self.install(self.new)
+        requests = self.serve_release()
+        self.assert_active(updater.execute("preflight", self.home), "local_newer", self.new_version)
+        self.assertEqual(requests, ["release.json"])
+
+    def test_preflight_offline_does_not_request_release(self):
+        self.install()
+        result = updater.execute("preflight", self.home, offline=True)
+        self.assert_active(result, "offline", self.version)
+        self.opener.open.assert_not_called()
+
+    def test_preflight_network_failure_uses_verified_local_instructions(self):
+        self.install()
+        before = updater.fingerprint(self.live)
+        self.opener.open.side_effect = OSError("Simulated network failure")
+        self.assert_active(updater.execute("preflight", self.home), "unavailable", self.version)
+        self.assertEqual(self.opener.open.call_count, 2)
+        urls = [call.args[0].full_url for call in self.opener.open.call_args_list]
+        self.assertTrue(urls[0].startswith("https://api.github.com/"))
+        self.assertTrue(urls[1].startswith("https://raw.githubusercontent.com/"))
+        self.assertTrue(all("/release.json" in url for url in urls))
+        self.assertEqual(updater.fingerprint(self.live), before)
+
+    def test_preflight_rejects_locally_changed_instructions_even_when_offline(self):
+        self.install()
+        skill = self.live / "SKILL.md"
+        skill.write_bytes(skill.read_bytes() + b"\nLocal customization\n")
+        before = updater.fingerprint(self.live)
+        self.opener.open.side_effect = OSError("Simulated network failure")
+        for options in ({}, {"offline": True}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                updater.execute("preflight", self.home, **options)
+            self.assertEqual(updater.fingerprint(self.live), before)
+
+    def test_preflight_rejects_untrusted_release_without_silent_fallback(self):
+        self.install()
+        before = updater.fingerprint(self.live)
+        modified = self.new[:-1] + bytes([self.new[-1] ^ 1])
+        for label, options in (("malformed digest", {"checksum": "not-a-digest"}),
+                               ("wrong digest", {"checksum": "0" * 64}),
+                               ("changed ZIP", {"archive": modified})):
+            with self.subTest(reason=label):
+                self.serve_release(newer=True, **options)
+                with self.assertRaises(ValueError):
+                    updater.execute("preflight", self.home)
+                self.assertEqual(updater.fingerprint(self.live), before)
+
+    def test_preflight_respects_rollback_until_explicit_update(self):
+        self.install()
+        self.serve_release(newer=True)
+        self.assert_active(updater.execute("preflight", self.home), "updated", self.new_version)
+        data = self.live / updater.LOCAL
+        data.write_bytes(b'{"synthetic":8}')
+        self.assertEqual(updater.execute("rollback", self.home)["installed"], self.version)
+        requests = self.serve_release(newer=True)
+        for _ in range(2):
+            self.assert_active(updater.execute("preflight", self.home), "held", self.version)
+        self.assertEqual(requests, ["release.json", "release.json"])
+        self.assertEqual(updater.execute("update", self.home)["status"], "updated")
+        self.assert_active(updater.execute("preflight", self.home), "current", self.new_version)
+        self.assertEqual(requests.count(f"dist/{NAME}-{self.new_version}.zip"), 1)
+        self.assertEqual(data.read_bytes(), b'{"synthetic":8}')
 
     def test_install_and_repeat(self):
         self.assertEqual(updater.execute("status", self.home)["status"], "not_installed")
@@ -209,6 +343,38 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(updater.execute("recover", self.home)["status"], "restored")
         self.assertFalse(pending.exists())
         self.assertEqual(updater.fingerprint(self.live), before)
+
+    def test_second_rollback_does_not_install_a_higher_version(self):
+        self.install()
+        self.install(self.new)
+        updater.execute("rollback", self.home)
+        with self.assertRaises(ValueError):
+            updater.execute("rollback", self.home)
+        self.assertEqual(updater.inventory(self.live)[0], self.version)
+
+    def test_interrupted_bad_live_is_preserved_during_recovery(self):
+        self.install()
+        result = self.install(self.new)
+        (self.backups / ".pending").write_text(Path(result["backup"]).name, encoding="ascii")
+        (self.live / "SKILL.md").write_bytes(b"incomplete")
+        result = updater.execute("recover", self.home)
+        self.assertEqual(result["installed"], self.version)
+        self.assertEqual((Path(result["preserved"]) / "SKILL.md").read_bytes(), b"incomplete")
+        self.assertEqual(updater.inventory(self.live)[0], self.version)
+
+    def test_preflight_rejects_new_release_without_task_instructions(self):
+        self.install()
+        with zipfile.ZipFile(io.BytesIO(self.new)) as archive:
+            files = {key.split("/", 1)[1]: archive.read(key) for key in archive.namelist()}
+        files["SKILL.md"] = files["SKILL.md"].replace(TASK_MARKER.encode(), b"")
+        index = json.loads(files[updater.INVENTORY])
+        index["files"]["SKILL.md"] = sha(files["SKILL.md"])
+        files[updater.INVENTORY] = json.dumps(index).encode()
+        self.new = pack(files)
+        self.serve_release(newer=True)
+        with self.assertRaisesRegex(ValueError, "正文标记"):
+            updater.execute("preflight", self.home)
+        self.assertEqual(updater.inventory(self.live)[0], self.version)
 
 
 if __name__ == "__main__":
