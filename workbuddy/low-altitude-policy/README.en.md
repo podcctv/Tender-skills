@@ -10,6 +10,8 @@ Version 1.5.0 can resume an expired assignment on the next successful poll after
 
 Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
+Version 1.12.2 supports one verified shared archive after the original owner explicitly confirms removing an already isolated web derivative. Recheck the historical export, receipt and indexed PDF before continuing. The historic node is excluded from physical moves. Upgrade all readers first. For authorized CSV appends use only the verified, headerless, one-row file returned by `auto prepare`. Stop on a repeated header.
+
 Version 1.12.1 preserves separate references for annexes embedded in a shared HTML page. Verify the entire upload log, the single matched transmission and every annex before isolating a converted page. Register the PDF before its shared HTML archive. Update all readers before writing this record.
 
 Version 1.12.0 adds an offline opportunity dashboard. Drill down from China to individual counties, inspect lot-specific evidence, review sales priorities and export follow-up lists. Run `python -IB scripts/batch.py market demo --out demo` with fictional data. Regional coverage depends on the supplied ledgers.

@@ -330,7 +330,10 @@ def _gap_web_advice(recovery,files,paths,by_sha):
             if (not r.get('角色映射') or original not in body or original!=r.get('历史发送路径')):
                 missing.append('历史正文与当前附件缺少唯一对应依据')
         elif original not in (old,current):missing.append('原票据路径不在既有两种布局')
-        if not matches:missing.append('未见原路径或仅去扩展名的网页节点')
+        retired=(r.get('已核撤下') is True and state=='网页已隔离待封装登记'
+                 and (r.get('角色映射') or {}).get('格式')=='body-to-attachments-2')
+        if not matches and retired:pass
+        elif not matches:missing.append('未见原路径或仅去扩展名的网页节点')
         elif len(matches)!=1:missing.append('新旧路径或去扩展名位置有多个节点')
         else:
             uid,node=matches[0]
@@ -349,7 +352,11 @@ def _gap_web_advice(recovery,files,paths,by_sha):
         isolated=state=='网页已隔离待封装登记'
         remote=by_sha.get(key,[])
         if remote and not isolated:missing.append('已存在同摘要原件或封装，先核索引')
-        if missing:
+        if r.get('已隔离缺席') and not matches:
+            code='WEB_ISOLATION_MISSING'
+            label='已隔离网页未见，删除原因须由负责人核实'
+            step='保留原票。核实权限和完整目录，仅负责人明确已自行删除时按单件撤下流程先执行 verify-retired'
+        elif missing:
             if (not matches and not remote) or state=='凭证待核' or missing[0].startswith('缺本机'):
                 code='WEB_RECEIPT_MISSING'
                 step='查原发送票据、原上传响应与平台活动。原件和记录保持原状，禁止重传或释放票据'
@@ -359,7 +366,7 @@ def _gap_web_advice(recovery,files,paths,by_sha):
             label='网页凭据待查' if code=='WEB_RECEIPT_MISSING' else '网页归档存在冲突'
         elif isolated:
             code='WEB_PACKAGE_PENDING'
-            label='已隔离网页，仍需核对无损封装及原件索引'
+            label='已核负责人撤下，仅续办合页封装' if retired else '已隔离网页，仍需核对无损封装及原件索引'
             step=('查封装票据，依原回执核销并复核登记，禁止重复上传' if remote else
                   '重新查重确认其余冲突已清，按原任务核对 HTML 无损封装、双摘要及索引')
         else:

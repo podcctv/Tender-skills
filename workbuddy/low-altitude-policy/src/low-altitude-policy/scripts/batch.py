@@ -1447,7 +1447,7 @@ def _web_aliases(row):
     return {name.casefold() for path in originals for name in (path,path.rsplit('.',1)[0])}
 
 
-def _web_reclassify(folder,base,rows,obj,info,paths):
+def _web_reclassify(folder,base,rows,obj,info,paths,history=None):
     """Recognize one historical body by its deterministic staging name. Never assign a new upload route."""
     if not obj.get('附件号') or not obj['文件名'].endswith(('.html','.htm')):return {}
     current,prior=_archive_paths(base['目标'],obj)
@@ -1458,7 +1458,10 @@ def _web_reclassify(folder,base,rows,obj,info,paths):
     aliases={p.casefold() for path in (new,old) for p in (path,path.rsplit('.',1)[0])}
     # Pre-1.8 tickets did not pin a path. Only the former layout was available then.
     pinned=info.get('上传原路径')
-    if pinned not in (new,old) and not (paths & aliases):return {}
+    if pinned not in (new,old) and not (paths & aliases) and not history:
+        # An unpinned legacy ticket must not be released as an ordinary attachment
+        # when the original body staging file survives a missing local association.
+        if pinned or not (folder/'续查'/'待上传'/old[len(base['目标'])+1:]).exists():return {}
     details={'原正文候选':[new,old]}
     original=info.get('上传原路径',old)
     if original not in (new,old):return {**details,'角色缺项':'原票指向其他路径，禁止改认正文'}
@@ -1542,6 +1545,16 @@ def _check_archive_doc(doc):
         allowed=(rawpath,rawpath.rsplit('.',1)[0])
         role=isinstance(web,dict) and '角色映射' in web
         fields={'文件标识','远端路径','大小','摘要值','凭据摘要'}|({'角色映射'} if role else set())
+        if isinstance(web,dict) and '历史处置' in web:
+            fields.add('历史处置')
+            history=web['历史处置']
+            if not (role and isinstance(web['角色映射'],dict) and web['角色映射'].get('格式')=='body-to-attachments-2'
+                    and isinstance(history,dict) and history.get('格式')=='owner-removed-1'
+                    and set(history)==set('格式 任务号 轮次 主件标识 隔离摘要 核验摘要 确认摘要 目录摘要'.split())
+                    and all(present(history[k]) for k in ('任务号','轮次','主件标识'))
+                    and all(isinstance(history[k],str) and re.fullmatch('[a-f0-9]{64}',history[k])
+                            for k in ('隔离摘要','核验摘要','确认摘要','目录摘要'))):
+                raise ValueError('历史处置只适用于负责人明确撤下的已隔离合页')
         if not (isinstance(web,dict) and set(web)==fields
                 and present(web['文件标识']) and web['文件标识']!=doc['文件标识']
                 and present(web['远端路径']) and (_web_role_link(doc,web,rawpath) if role else
@@ -1740,6 +1753,10 @@ def board_read(path):
             if len(rawline) > _BOARD_LINE or '\r' in line.removesuffix('\r\n'):
                 raise ValueError('统筹表行过长或含回车')
             cells = next(csv.reader([line], strict=True))
+            if n and (cells == BOARD_FIELDS or (line.startswith('\ufeff') and
+                                                 next(csv.reader([line[1:]], strict=True)) == BOARD_FIELDS)):
+                raise ValueError(f'统筹表第 {n+1} 行误含重复表头，立即停写，保留在途记录与整表快照，'
+                                 '禁止自动删行、覆盖或重发，交负责人核对原表历史')
             if len(cells) != len(BOARD_FIELDS) or (n == 0 and cells != BOARD_FIELDS):
                 raise ValueError('统筹表表头、列序或列数有误')
             if n:
@@ -1984,7 +2001,7 @@ def _checkpoint_issues(folder,job):
         classified=set()
         for x in proof.get('网页转换核对') or []:
             key=x['原摘要'];code=x['建议代码']
-            if code not in ('WEB_CONVERSION_CHECK','WEB_RECEIPT_MISSING','WEB_PATH_CONFLICT','WEB_PACKAGE_PENDING'):continue
+            if code not in ('WEB_CONVERSION_CHECK','WEB_RECEIPT_MISSING','WEB_PATH_CONFLICT','WEB_PACKAGE_PENDING','WEB_ISOLATION_MISSING'):continue
             first=(x.get('缺项') or x.get('待核') or [''])[0]
             text=x['分类']+('，'+first if first else '')
             yield note(['web-advice',key,code,text,x['下一步']],'异常','归档',code,text,'摘要前缀 '+key[:16],x['下一步'])
@@ -2430,7 +2447,7 @@ def _guide_scan(a):
 
 def _physical_refs(doc):
     yield doc
-    if '网页派生' in doc:yield doc['网页派生']
+    if '网页派生' in doc and '历史处置' not in doc['网页派生']:yield doc['网页派生']
 
 
 def _move_options(docs):
@@ -2516,6 +2533,7 @@ def _move_snapshot(path,a,state,*,historical=False,inventory=False):
     for doc in state['索引']:
         if '网页派生' in doc:
             web=doc['网页派生'];uid=web['文件标识']
+            if '历史处置' in web:continue
             check(_web_matches(files.get(uid,{}),web),'网页派生节点缺失或内容变化')
             if uid in unlisted:unlisted.remove(uid)
     if inventory:return files,set(unlisted),sha
@@ -2650,7 +2668,7 @@ def _board_state(rows,table):
         if area!='统筹' and row['状态']!='已通过':
             check(area not in regions,'同一发文地区有两项未结的采集任务，请合并或先验收 '+area)
             regions[area]=task
-    pdf_anchors=set()
+    pdf_ids={};retired_ids=set()
     for row in rows:
         if row['类型'] not in ('原件','线索'):continue
         data=json.loads(row['数据'])
@@ -2675,9 +2693,19 @@ def _board_state(rows,table):
         anchor=tuple(doc.get(f) or '' for f in ('发文地区','制发机关','标题','本件文号'))
         role=doc.get('网页派生',{}).get('角色映射',{})
         if role.get('格式')=='body-to-attachments-2':
-            check((anchor,role['正文摘要']) in pdf_anchors,'合页缺少已登记的同版 PDF 正文')
+            check((anchor,role['正文摘要']) in pdf_ids,'合页缺少已登记的同版 PDF 正文')
+        web=doc.get('网页派生',{})
+        if '历史处置' in web:
+            decision=web['历史处置']
+            record=dict(格式='policy-1.2',范围号=_fp([setup['空间标识'],setup['根目录标识']]),
+                        原摘要=doc['摘要值'],网页派生={k:v for k,v in web.items() if k!='历史处置'})
+            check(actor==boss and decision['任务号']==job['任务号'] and decision['轮次']==job['轮次']
+                  and decision['隔离摘要']==_fp(record) and web['文件标识'] not in retired_ids
+                  and decision['主件标识']==pdf_ids.get((anchor,role['正文摘要'])),
+                  '撤下关联的负责人、轮次、隔离记录或同版主件不符')
+            retired_ids.add(web['文件标识'])
         if not doc.get('附件标识') and doc['远端路径'].lower().endswith('.pdf'):
-            pdf_anchors.add((anchor,doc['摘要值']))
+            pdf_ids[anchor,doc['摘要值']]=doc['文件标识']
         catalog.setdefault(k,[]).append(row)
     for seq in catalog.values():
         entries=list(chain(seq))
@@ -2840,7 +2868,8 @@ def board_run(a):
             event=_relocate(a,state)
             _board_state(rows+[event],table)
             board_write(a.out,[event])
-            return {'状态':'仅生成迁移差量，需负责人写入回读','记录号':event['记录号'],'总表已更改':False}
+            return {'状态':'仅生成迁移差量，需负责人写入回读','记录号':event['记录号'],'总表已更改':False,
+                    '差量含表头':True,'允许直接写表':False}
         if act=='issues':
             check(name==state['负责人'],'仅负责人设备可导出汇总')
             return _issue_report(state,a.task,a.out)
@@ -2973,7 +3002,8 @@ def board_run(a):
     _board_state(rows+diff,table)
     check(a.out,'需给出全新本地差量文件路径')
     board_write(a.out,diff)
-    return {'状态':'仅已准备，须在原表末尾追加并重新读取校验','差量行数':len(diff),'差量文件':str(a.out),
+    return {'状态':'差量含表头，禁止整份写入，绑定后须走 auto prepare 单行写入和回读',
+            '差量行数':len(diff),'差量文件':str(a.out),'差量含表头':True,'允许直接写表':False,
             '记录号':[r['记录号'] for r in diff],'原表未改动':True,
             **({'补查任务号':diff[0]['任务号']} if act=='followup' else {})}
 
@@ -3356,6 +3386,9 @@ def _team_readback(folder,rel,config,snap,*,historical=False):
         if (uid not in files or files[uid].get('节点类型')=='网页'
                 or any(files[uid].get(k)!=row.get(k) for k in ('摘要值','大小','远端路径',*_PACK_FIELDS))):
             raise ValueError('索引与远端实物不一致，请核实缺件或移动')
+        if '历史处置' in row.get('网页派生',{}):
+            _retired_absence(row['网页派生'],files)
+            _board_check(len(by_sha.get(row['摘要值'],()))==1,'已撤下网页对应原件出现多个副本')
         covered.add(uid)
         if row.get('历史') is True:continue
         k=policy_key(row)
@@ -3380,7 +3413,7 @@ def _known_webs(root,team,files,records):
     for row in records:
         if '网页派生' in row:
             web=row['网页派生']
-            if _web_matches(files.get(web['文件标识'],{}),web):
+            if '历史处置' in web or _web_matches(files.get(web['文件标识'],{}),web):
                 known[row['摘要值']]=web
     for uid,item in files.items():
         if item.get('节点类型')!='网页':continue
@@ -3393,6 +3426,117 @@ def _known_webs(root,team,files,records):
             if key in known and known[key]!=saved['网页派生']:raise ValueError('派生关联冲突，保留待核')
             known[key]=saved['网页派生']
     return known
+
+
+def _missing_webs(root,team,known):
+    """A retained isolation record is a reason to keep the raw sending ticket locked."""
+    missing={}
+    for p in root.glob('web-*.json'):
+        rec=read(_guard_path(p))
+        if rec.get('范围号')!=team:continue
+        key,web=rec['原摘要'],rec['网页派生']
+        _board_check(rec.get('格式')=='policy-1.2' and p==_web_note(root,team,web['文件标识'])
+                     and key not in missing,'隔离记录不唯一或文件标识不符')
+        if key in known:
+            _board_check(known[key]['文件标识']==web['文件标识'],'同一原件关联多个隔离节点')
+        else:missing[key]=web
+    return missing
+
+
+def _retired_absence(web,files):
+    role=web['角色映射']
+    old=role['原正文路径']
+    aliases={x.casefold() for path in (old,_archive_target(old),role['附件路径']) if path
+             for x in (path,path.rsplit('.',1)[0])}
+    _board_check(web['文件标识'] not in files and not any(
+        f['远端路径'].casefold() in aliases or f['摘要值']==web['摘要值'] for f in files.values()),
+        '撤下的派生网页标识、路径或导出内容重新出现，暂停操作并核对')
+
+
+def _retired_check(a,folder,root,team,base,files,rows,by_sha,paths,index,proof,missing):
+    """Recheck one already isolated shared page. Never delete, release or recreate any object."""
+    check=_board_check
+    check(a.action in ('verify-retired','plan','upload','settle') and a.retirement and a.human and a.no_inflight,
+          '仅支持负责人明确确认已自行删除的单个隔离网页，须确认原传输已结束')
+    owner_log=_readback_log(folder,a.retirement)
+    decision=read(folder/owner_log['路径'])
+    key,uid=decision['原摘要'],decision['文件标识']
+    check(decision.get('负责人确认')=='本人已删除该隔离网页，仅续办国家目录合页归档'
+          and all(decision.get(k)==v for k,v in dict(表标识=a.table_id,任务号=a.task,领取记录=a.head,目录摘要=proof).items()),
+          '缺负责人单件确认或最新任务头、目录摘要不匹配')
+    now=_board_time()
+    when=_board_deadline(decision['读取时间'].replace('Z','+00:00'))
+    check(-30<=(now-when).total_seconds()<=180,'请随本轮目录与总表重新核实撤下事实')
+    board=board_read(folder/file_facts(folder,a.sheet)['路径'])
+    state=_board_state(board,a.table_id)
+    job=_board_current(state,base['节点'],a.task,a.head)
+    check(job['执行端']==state['负责人'],'仅原负责人设备可办理本人任务的单件撤下核对')
+    web=missing.get(key)
+    check(web and web['文件标识']==uid and web.get('角色映射',{}).get('格式')=='body-to-attachments-2',
+          '未查到本机对应的已隔离共享网页，不能从缺件推定删除')
+    note=read(_web_note(root,team,uid))
+    check(note==dict(格式='policy-1.2',范围号=team,原摘要=key,网页派生=web) and '历史处置' not in web,
+          '原隔离记录不符，禁止替换')
+    _retired_absence(web,files)
+    recovery=_upload_resume(folder,root,team,base,rows,by_sha,paths,missing)
+    raw=next((r for r in recovery if r['上传键']==key),None)
+    role=web['角色映射']
+    check(raw and raw.get('已隔离缺席') and raw.get('原运行号') and raw['上传阶段']=='sending'
+          and raw.get('角色映射')==role and raw.get('历史发送路径')==raw['远端路径']==role['原正文路径']
+          and not paths.intersection(_web_aliases(raw)),'旧票、原暂存、同版清单或新旧路径不符')
+    run=raw['原运行号']
+    ticket=read(_guard_path(root/('ticket-'+_fp([team,'上传',key,run])+'.json')))
+    _check_upload_round(a,folder,ticket)
+    original=_readback_log(folder,decision['原核验'])
+    info=read(folder/original['路径'])
+    fields=dict(表标识=a.table_id,任务号=a.task,原运行号=run,原路径=raw['远端路径'],原摘要=key,原大小=raw['原大小'],
+                文件标识=uid,远端路径=web['远端路径'],摘要值=web['摘要值'],大小=web['大小'],
+                原上传回执摘要=web['凭据摘要'],内嵌清单摘要=role['内嵌清单摘要'])
+    check(all(info.get(k)==v for k,v in fields.items())
+          and all(info.get(k) is True for k in ('上传者已核','原传输已结束','自动转换已核','共享载体已核'))
+          and _board_deadline(info['读取时间'].replace('Z','+00:00'))<=when,
+          '须保留原转换核验、原时间及同一内嵌清单，不得重写')
+    export=_readback_log(folder,decision['历史导出'])
+    check(all(export[k]==web[k] for k in ('大小','摘要值')),'原网页独立导出件不匹配')
+    stage='续查/待上传/'+raw['远端路径'][len(base['目标'])+1:]
+    _gap_receipt(folder,decision['原上传回执'],uid,stage,raw['原大小'],web['凭据摘要'])
+    items=team_candidates(folder,rows)[0]
+    obj=next(v for v in items if v['摘要值']==key)
+    packed,_=_archive_html(folder,obj)
+    main=next(v for v in rows['文件版本'] if v['版本号']==obj['版本号'])
+    pdf=index.get(policy_key({**main,'附件标识':''}))
+    copy=_readback_log(folder,decision['PDF回读'])
+    target=role['附件路径']+'.zip'
+    check(pdf and pdf['摘要值']==role['正文摘要']==copy['摘要值'] and pdf['大小']==copy['大小']
+          and pdf['远端路径'].lower().endswith('.pdf') and pdf['远端路径'].rsplit('/',1)[0]==target.rsplit('/',1)[0]
+          and all((pdf.get(k) or '')==(main.get(k) or '') for k in ('发文地区','制发机关','标题','本件文号')),
+          '同版 PDF 主件须已登记在国家目录且已独立回读，禁止重传主件')
+    dest,old=_archive_paths(base['目标'],packed)
+    remote=by_sha.get(key,[])
+    check(dest==target and len(remote)<=1 and all(f['远端路径']==dest and
+          all(f.get(k)==packed[k] for k in (*_PACK_FIELDS,'大小','摘要值')) for f in remote)
+          and set(base['未入索引'])=={f['文件标识'] for f in remote}
+          and paths.intersection({dest.casefold(),old.casefold()})==({dest.casefold()} if remote else set()),
+          '新旧封装位置、同摘要实物或未入索引件有冲突')
+    zipkey=packed['封装摘要']
+    transfer=next((r for r in recovery if r['上传键']==zipkey),None)
+    check(all(r['上传键'] in (key,zipkey) for r in recovery)
+          and (not remote or transfer and transfer['状态'] in ('可核销','已核待登记'))
+          and (a.action not in ('upload','settle') or a.key==zipkey)
+          and (a.action!='upload' or not transfer and not remote)
+          and (a.action!='settle' or remote and transfer['原运行号']==a.run),
+          '仅可续办唯一合页，已有传输须按原票核销，结果不明保留现场')
+    public=dict(格式='owner-removed-1',任务号=a.task,轮次=job['轮次'],主件标识=pdf['文件标识'],
+                隔离摘要=_fp(note),核验摘要=original['摘要值'],确认摘要=owner_log['摘要值'],目录摘要=proof)
+    hist={**web,'历史处置':public}
+    probe={k:main.get(k) for k in ('发文地区','制发机关','本件文号','标题')}
+    probe.update({k:packed[k] for k in (*_PACK_FIELDS,'大小','摘要值','原文链接')})
+    probe.update(附件标识=role['附件标识'],网页派生=hist,文件标识=remote[0]['文件标识'] if remote else zipkey,远端路径=target)
+    _check_archive_doc(probe)
+    check(file_facts(folder,a.snapshot)['摘要值']==proof and board_read(folder/file_facts(folder,a.sheet)['路径'])==board
+          and file_facts(folder,a.sheet)['摘要值']==read(folder/file_facts(folder,a.snapshot)['路径'])['总表摘要']
+          and _readback_log(folder,a.retirement)==owner_log,'核对期间材料发生变化，须重新回读')
+    return key,hist,zipkey
 
 
 def _check_upload_round(a,folder,ticket):
@@ -3529,7 +3673,7 @@ def _upload_variants(folder,rows):
             yield packed['封装摘要'],packed
 
 
-def _upload_resume(folder,root,team,base,rows,by_sha,paths):
+def _upload_resume(folder,root,team,base,rows,by_sha,paths,missing=None):
     """Discover outstanding receipts without mutating leases or authorizing retries."""
     import sqlite3
     from contextlib import closing
@@ -3577,7 +3721,11 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
                    and hashlib.sha256(info.get('凭证','').encode()).hexdigest()==secret)
         else:valid=False
         # Route changes are for reconciling a conversion only, never for raw settlement or retries.
-        role=_web_reclassify(folder,base,rows,obj,info,paths) if valid and phase=='sending' else {}
+        absent=(missing or {}).get(key)
+        retired=isolated and '历史处置' in base['已隔离网页'][key]
+        role=_web_reclassify(folder,base,rows,obj,info,paths,absent or retired) if valid and phase=='sending' else {}
+        if absent:role['已隔离缺席']=True
+        if retired:role['已核撤下']=True
         path=role.get('历史发送路径',info.get('上传原路径',previous))
         if path not in (current,previous) and '历史发送路径' not in role:
             valid=False
@@ -3622,10 +3770,21 @@ def collab_run(a,plan,rows):
     region,snap=_board_route(a,folder,config,node)
     files,by_sha,paths,index,unknown,proof=_team_readback(folder,a.snapshot,config,snap)
     known=_known_webs(root,team,files,snap['索引'])
+    missing=_missing_webs(root,team,known)
     unknown=sorted(set(unknown)-{r['文件标识'] for r in known.values()})
     base.update(本机归档地区=region,任务号=a.task,领取记录=a.head,未入索引=unknown,已隔离网页=known)
+    if getattr(a,'retirement',None) or a.action=='verify-retired':
+        k,hist,zipkey=_retired_check(a,folder,root,team,base,files,rows,by_sha,paths,index,proof,missing)
+        if a.action=='verify-retired':
+            return dict(状态='已核对负责人撤下记录',内嵌附件数=len(hist['角色映射']['内嵌附件']),封装上传键=zipkey,
+                        允许上传=False,旧票已释放=False,总表已更改=False,已移动=False)
+        known[k]=hist
+        del missing[k]
     if a.action in ('isolate','verify-web'):
         return _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths)
+    if missing and a.action=='upload' and any(
+            r.get('已隔离缺席') for r in _upload_resume(folder,root,team,base,rows,by_sha,paths,missing)):
+        raise ValueError('已隔离网页未见或变化，须先核清，禁止新增上传')
     if unknown and a.action not in ('settle','plan','release','done'):
         raise ValueError('存在未入索引原件，先对账，禁止重复采集或上传')
     areas={}
@@ -3658,7 +3817,7 @@ def collab_run(a,plan,rows):
                     item['处置']='转对应地区'
                     requests.append({'政策键':k,**{v:r[v] for v in ('发文地区','制发机关','标题','本件文号','原文链接','附件标识') if v in r}})
         detail={**base,'迁移头':snap['迁移头'],'运行号':secrets.token_hex(16),'栏目分工':list(areas.values()),'读取时间':snap['读取时间'],
-                '上传恢复':_upload_resume(folder,root,team,base,rows,by_sha,paths),
+                '上传恢复':_upload_resume(folder,root,team,base,rows,by_sha,paths,missing),
                 '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
                 '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
         detail['网页转换核对']=_gap_web_advice(detail['上传恢复'],files,paths,by_sha)
@@ -3708,6 +3867,8 @@ def collab_run(a,plan,rows):
         source=obj['摘要值']
         remote=by_sha.get(source,[])
         packed='封装摘要' in obj
+        if source in missing:
+            raise ValueError('本机已隔离的网页缺席或变化，保留原票，禁止重开或绕过处置核对')
         role=known.get(source,{}).get('角色映射')
         if role and packed:
             _board_check(role.get('附件路径')==path[:-4] and role.get('政策键')==policy_key(identity)
@@ -3732,7 +3893,8 @@ def collab_run(a,plan,rows):
             if a.action=='upload' or members:
                 relatives={v.casefold() for raw in (*members,path[:-4],previous[:-4],role['原正文路径'],
                              _archive_target(role['原正文路径']) or role['原正文路径']) for v in (raw,raw.rsplit('.',1)[0])}
-                _board_check(paths & relatives=={known[source]['远端路径'].casefold()},'隔离后的网页或附件路径冲突')
+                expected=set() if '历史处置' in known[source] else {known[source]['远端路径'].casefold()}
+                _board_check(paths & relatives==expected,'隔离后的网页或附件路径冲突')
         if a.action in ('settle','reopen'):
             info=read(ticket)
             token=local_token(info)
@@ -4357,6 +4519,22 @@ def writer_pending(binding):
         raise ValueError('无法读取本机在途记录，停止写入') from exc
 
 
+def _write_payload(root, address, event, body):
+    """A private transport body, separate from all headered board snapshots and deltas."""
+    raw = body.encode('utf-8')
+    check = _board_check
+    check(len(BOARD_FIELDS) == 18 and not body.startswith('\ufeff') and '\r' not in body and '\n' not in body
+          and list(csv.reader([body], strict=True)) == [[event[k] for k in BOARD_FIELDS]],
+          '写入内容必须为与审批记录完全一致的无表头单行 18 列 CSV')
+    with tempfile.NamedTemporaryFile(dir=root, prefix='row-'+address.split(':')[0]+'-'+event['记录号'][:9]+'-',
+                                     suffix='.csv', delete=False) as stream:
+        stream.write(raw)
+        path = Path(stream.name)
+    check(_guard_path(path).read_bytes() == raw, '本机单行载荷回读不符，禁止写表')
+    return dict(写入文件=str(path), 写入SHA256=hashlib.sha256(raw).hexdigest(),
+                写入行数=1, 写入列数=18, 含表头=False, 数据行=body)
+
+
 def auto_write(a, binding, rows, delta):
     """Authorize one coordinate write locally, or reconcile an observed result. No network I/O."""
     import io
@@ -4416,10 +4594,11 @@ def auto_write(a, binding, rows, delta):
     try:
         with closing(sqlite3.connect(db, timeout=10)) as con, con:
             con.execute('PRAGMA trusted_schema=OFF')
-            con.execute('BEGIN IMMEDIATE')
+            # A failed first grant must leave a readable, empty pending journal.
             con.execute('CREATE TABLE IF NOT EXISTS attempts(tab TEXT, rid TEXT, proof TEXT, started REAL, state TEXT, PRIMARY KEY(tab,rid))')
             con.execute("CREATE UNIQUE INDEX IF NOT EXISTS only_pending ON attempts(tab) WHERE state='pending'")
             con.execute('CREATE TABLE IF NOT EXISTS baseline(tab TEXT PRIMARY KEY, size INTEGER, content TEXT)')
+            con.execute('BEGIN IMMEDIATE')
             current = con.execute('SELECT size,content FROM baseline WHERE tab=?',(tab,)).fetchone()
             if current:
                 size, content = current
@@ -4439,7 +4618,8 @@ def auto_write(a, binding, rows, delta):
                     con.execute("DELETE FROM attempts WHERE tab=? AND rid=? AND state='cancelled'",(tab,rid))
                 con.execute("INSERT INTO attempts VALUES (?,?,?,?,'pending')",
                             (tab,rid,proof,max(now.timestamp(),observed.timestamp())))
-                result.update(状态='仅准在原表指定空行写一次，写后立即回读',允许写入=True,数据行=body)
+                result.update(状态='仅用本次写入文件原文，核摘要与数据行一致，向目标区域写一次后立即回读。'
+                                   '禁止整份写入差量、带表头或重放',允许写入=True)
             else:
                 check(prior and prior[0] == proof, '无对应在途记录，或快照前缀、差量及子表不一致')
                 check(prior[2] == 'pending' or (confirm and prior[2] == 'confirmed'), '原差量已撤销或已确认')
@@ -4458,6 +4638,8 @@ def auto_write(a, binding, rows, delta):
                 result.update(状态=status)
             _board_remember(table, rows)
             con.execute('INSERT OR REPLACE INTO baseline VALUES(?,?,?)',(tab,len(rows),_fp(rows)))
+            if action == 'prepare':
+                result.update(_write_payload(root, address, event, body))
     except sqlite3.Error as exc:
         raise ValueError('无法确认本机总表写入记录，请停止远端操作') from exc
     return result
@@ -5378,7 +5560,8 @@ def main():
             for k in ('sheet','table-id','task','head'):q.add_argument('--'+k)
             q.add_argument('--auto-run')
             q.add_argument('--snapshot');q.add_argument('--candidates')
-            q.add_argument('--action',default='plan',choices=['init','plan','take','confirm','done','release','upload','settle','reopen','isolate','verify-web'])
+            q.add_argument('--action',default='plan',choices=['init','plan','take','confirm','done','release','upload','settle','reopen','isolate','verify-web','verify-retired'])
+            q.add_argument('--retirement');q.add_argument('--human',action='store_true')
             q.add_argument('--kind',choices=['栏目','抓取'],default='抓取')
             q.add_argument('--key');q.add_argument('--run');q.add_argument('--file')
             q.add_argument('--no-inflight', action='store_true');q.add_argument('--conversion')
