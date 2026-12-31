@@ -60,15 +60,20 @@ def plan(a):
         parts=[p.strip() for p in s.split('/')]
         if any(not p for p in parts): raise ValueError('地区路径含空层级')
         if parts[0]=='国家':parts=parts[1:]
-        nodes['国家']=None
-        for i in range(len(parts)):nodes['/'.join(parts[:i+1])]=None
+        if getattr(a,'exact_region',False):
+            nodes['/'.join(parts) or '国家']=None
+        else:
+            nodes['国家']=None
+            for i in range(len(parts)):nodes['/'.join(parts[:i+1])]=None
     groups=list(dict.fromkeys(a.group+['X1','X2']))
     if set(groups)-keys.keys():raise ValueError('未知检索组 '+str(sorted(set(groups)-keys.keys())))
     if len(nodes)*len(groups)>10000:raise ValueError('本次规模超过1万组合，请拆为多个区域批次')
+    first=getattr(a,'first_id',1)
+    if not 1<=first<=10000 or first+len(nodes)*len(groups)>10001:raise ValueError('计划编号超出范围')
     tasks=[]
     for node in sorted(nodes):
         for g in sorted(groups):
-            tasks.append(dict(任务号=f'S{len(tasks)+1:04}',地区=node,检索组=g,方向=keys[g][0],种子词=keys[g][1]))
+            tasks.append(dict(任务号=f'S{len(tasks)+first:04}',地区=node,检索组=g,方向=keys[g][0],种子词=keys[g][1]))
     base={'模式':a.mode,'开始':a.start,'基准日':a.as_of,'时区':'Asia/Shanghai','主题':a.topic,'地区与检索组':tasks}
     scope=digest(base)
     data={'范围号':scope,**{k:[] for k in FIELDS}}
@@ -1167,6 +1172,271 @@ def _board_jobs(rows):
     return jobs
 
 
+# Diagnostics are observations, not task transitions. All writes use the original writer.
+_ISSUE_STAGES='安装 更新 绑定 定时 巡检 领取 检索 分页 抓取 下载 解析 附件 核验 查重 归档 上传 回读 断点 续期 恢复 投递 回写 提交 审计 其他'.split()
+_ISSUE_CLASSES=('报错','异常','审计提示','已恢复')
+
+
+def _safe_note(value,limit):
+    """Keep concise human descriptions only. Never transport free-form exception dumps."""
+    import unicodedata
+    from urllib.parse import unquote
+    _board_check(isinstance(value,str),'请填写可公开的简短描述')
+    raw=unicodedata.normalize('NFKC',unquote(unquote(value))).strip()
+    try:
+        _board_text(raw)
+        if re.search(r'(?i)[:/\\@?#<>\[\]|`]|\b(?:authorization|token|bearer|secret|password|cookie|api.key|uid)\b|'
+                     r'账号|身份证|密钥|口令|令牌|密码|手机号|[a-zA-Z0-9_-]{28,}|\d{11}',raw):
+            raise ValueError
+    except ValueError:
+        return '敏感或复杂内容已省略'
+    return raw[:limit].strip() or '未提供'
+
+
+def _issue_item(info):
+    required={'事件号','环节','代码','摘要','位置','下一步'}
+    _board_check(isinstance(info,dict) and required<=set(info)<=required|{'类别'}
+                 and isinstance(info['事件号'],str) and re.fullmatch('[a-zA-Z0-9_.-]{1,128}',info['事件号'])
+                 and info['环节'] in _ISSUE_STAGES and info.get('类别','报错') in _ISSUE_CLASSES
+                 and isinstance(info['代码'],str) and re.fullmatch('[A-Z][A-Z_0-9]{1,35}',info['代码']),
+                 '异常须带稳定事件号、类别、环节、代码、摘要、位置和下一步')
+    return {'类别':'报错',**info,**{k:_safe_note(info[k],n) for k,n in [('摘要',150),('位置',70),('下一步',120)]}}
+
+
+def _issue_event(who,job,items,stamp,version):
+    _board_check(1<=len(items)<=12 and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version),'异常条数或版本不符')
+    _board_deadline(stamp)
+    first=items[0]
+    single=len(items)==1
+    return _board_event(类型='异常',动作='记录',操作端=who,任务号=job.get('任务号',''),轮次=job.get('轮次',''),
+        地区=job.get('地区',''),状态=first['类别'] if single else '明细',时间=stamp,
+        任务内容=first['环节']+' '+first['代码']+('' if single else ' 等 '+str(len(items))+' 项'),
+        结果=first['摘要'],证据=first['位置'],评语=first['下一步'],
+        数据={'持有记录':job.get('记录号',''),'版本':version,'明细':items})
+
+
+def _issue_ledger(rows,people,by_event):
+    known={}
+    for row in rows:
+        if row['类型']!='异常':continue
+        info=json.loads(row['数据'])
+        who=row['操作端']
+        head=info['持有记录']
+        job=by_event.get(head,{})
+        _board_check(who in people and (head=='' or job and job['执行端']==who and job['状态']=='执行中'
+                     and _board_deadline(job['时间'])<=_board_deadline(row['时间'])),
+                     '异常须由本人登记并指向本人真实持有记录')
+        items=[_issue_item(x) for x in info['明细']]
+        _board_check(row==_issue_event(who,job,items,row['时间'],info['版本']),'异常含越权字段或未脱敏')
+        for item in items:
+            key=(who,item['事件号'])
+            _board_check(re.fullmatch('I[0-9a-f]{32}',key[1]) and key not in known,'异常重复或标识错误')
+            known[key]=(row,item)
+    return known
+
+
+def _issue_report(state,task,path):
+    import html
+    rows=[(r,i) for r,i in state['异常明细'].values() if not task or r['任务号']==task]
+    counts=Counter((x['类别'],x['环节'],x['代码']) for _,x in rows)
+    total=Counter(i['类别'] for _,i in rows)
+    def cell(s):
+        return html.escape(str(s)).replace('|','&#124;').replace('[','&#91;').replace(']','&#93;').replace('`','&#96;')
+    lines=['# 低空政策采集异常汇总','','仅统计本次总表快照中已回读的记录。审计提示单列，恢复记录不抹除历史。','',
+           '　'.join(k+' '+str(total[k]) for k in _ISSUE_CLASSES),'','## 按环节和代码统计','',
+           '| 类别 | 环节 | 代码 | 次数 |','|---|---|---|---:|']
+    for (kind,stage,code),n in counts.most_common():
+        lines.append(f'| {kind} | {stage} | {code} | {n} |')
+    lines+=['','## 逐项复盘','','| 时间 | 任务及轮次 | 地区 | 执行人 | 版本 | 分类 | 环节及代码 | 位置 | 摘要 | 下一步 | 事件号 |',
+            '|---|---|---|---|---|---|---|---|---|---|---|']
+    for row,x in rows:
+        values=[row['时间'],(row['任务号']+' 第'+row['轮次']+'轮') if row['任务号'] else '工作空间',
+                row['地区'],row['操作端'],json.loads(row['数据'])['版本'],x['类别'],x['环节']+' '+x['代码'],
+                x['位置'],x['摘要'],x['下一步'],x['事件号']]
+        lines.append('| '+' | '.join(map(cell,values))+' |')
+    _board_check(path and path.suffix.lower()=='.md','请指定全新 Markdown 文件')
+    with _guard_path(path).open('x',encoding='utf-8') as f:f.write('\n'.join(lines)+'\n')
+    return {'文件':str(path),'异常分类':dict(total),'明细数':len(rows)}
+
+
+def _record_issues(con,binding,job,inputs,known):
+    """Stable observation IDs survive retries, acknowledgements and changes of task head."""
+    who=binding['成员名']
+    scope=_auto_scope(binding)
+    items={}
+    for data in inputs:
+        item=_issue_item(data)
+        key='I'+_fp([scope,job.get('任务号'),job.get('轮次'),item['事件号']])[:32]
+        item['事件号']=key
+        prior=con.execute('SELECT digest FROM issue_keys WHERE scope=? AND item=?',(scope,key)).fetchone()
+        confirmed=known.get((who,key))
+        if prior or confirmed or key in items:
+            _board_check((not prior or prior[0]==_fp(item)) and (not confirmed or confirmed[1]==item)
+                         and (key not in items or items[key]==item),'同一异常事件号内容不一致，保留原件')
+            continue
+        items[key]=item
+    if not items:return 0
+    version=re.search(r'^version: "([0-9.]+)"', (REF.parent/'SKILL.md').read_text(encoding='utf-8'),re.M)[1]
+    pending=list(items.values())
+    for offset in range(0,len(pending),12):
+        part=pending[offset:offset+12]
+        row=_issue_event(who,job,part,_board_time().isoformat(),version)
+        _board_row(row,set())
+        con.executemany('INSERT INTO issue_keys VALUES(?,?,?)',[(scope,x['事件号'],_fp(x)) for x in part])
+        con.execute('INSERT INTO issue_outbox VALUES(?,?,?)',(scope,row['记录号'],json.dumps(row,ensure_ascii=False)))
+    return len(items)
+
+
+def _issue_inputs(path):
+    _board_check(path and _guard_path(path).is_file() and path.stat().st_size<=65536,'缺少本机异常摘要文件或文件过大')
+    doc=read(path)
+    entries=doc if isinstance(doc,list) else [doc]
+    _board_check(1<=len(entries)<=100,'每批须有 1 至 100 条异常')
+    return entries
+
+
+def _checkpoint_issues(folder,job):
+    """Read the durable journal; repeated scans do not duplicate the same observation."""
+    base=folder/'续查'
+    def note(key,kind,stage,code,text,location,step):
+        return dict(事件号='auto-'+_fp(key),类别=kind,环节=stage,代码=code,摘要=text,位置=location,下一步=step)
+    path=_guard_path(base/'任务进度.json')
+    last=read(path) if path.exists() else {}
+    tasks={x['任务号']:x for x in read(_guard_path(folder/'plan.json'))['地区与检索组']}
+    def own(key):
+        task=key.removeprefix('检索日志:')
+        return task not in tasks or tasks[task]['地区']==job['地区']
+    def locate(key):
+        task=key.removeprefix('检索日志:')
+        if task in tasks:return task+' '+tasks[task]['检索组']
+        return key.replace(':',' ')
+    blocked=set()
+    for key,items in last.get('尝试记录',{}).items():
+        if not own(key):continue
+        for attempt in items:
+            if attempt['结果']=='受阻':
+                blocked.add((key,attempt['原因']))
+                yield note(['visit',attempt['记录号']],'异常','检索','SOURCE_BLOCKED',attempt['原因'],
+                           locate(key)+' '+str(attempt.get('子任务号','')),attempt['下一步'])
+    for row in read(_guard_path(folder/'results.json'))['检索日志']:
+        key=row.get('任务号')
+        if key not in tasks or not own(key) or row.get('状态') not in ('失败','受阻'):continue
+        reason=row.get('失败原因') or '检索未完成，未记录具体原因'
+        if ('检索日志:'+key,reason) in blocked:continue
+        yield note(['source',key,row['状态'],reason,row.get('证据'),row.get('下一步')],
+                   '报错' if row['状态']=='失败' else '异常','检索','SOURCE_FAILED' if row['状态']=='失败' else 'SOURCE_BLOCKED',
+                   reason,locate(key),row.get('下一步') or '核对原始检索日志和替代入口')
+    path=_guard_path(base/'异常记录.json')
+    if path.exists():
+        audit=read(path)
+        if last.get('快照号')==audit.get('快照号') and last.get('范围号')==audit.get('范围号'):
+            for hint in audit['提示']:
+                tag,_,reason=hint.partition('｜')
+                if not own(tag):continue
+                yield note(['audit',hint],'审计提示','审计','AUDIT_GAP',reason,locate(tag),'按原栏目范围核实，未查项不作抓取失败')
+            for block in audit['受限待核']:
+                if not own(block['编号']):continue
+                yield note(['held',block['编号'],block['依据号']],'异常','检索','SOURCE_LIMITED',
+                           '多条查找路径仍无结果',locate(block['编号']),'更换有依据的官方来源后复核')
+    path=_guard_path(base/'团队查重.json')
+    if path.exists():
+        for item in read(path).get('上传恢复') or []:
+            if item['状态'] in ('路径或内容冲突','凭证待核','传输结果待核'):
+                yield note(['upload',item['摘要值'],item['状态']],'异常','上传','UPLOAD_UNKNOWN',
+                           item['状态'],'摘要前缀 '+item['摘要值'][:16],'先核实远端原件和旧回执，禁止重传')
+
+
+def _issue_sync(a,binding,rows,state,root,con,result):
+    """A separate delivery lane never prevents a claim, renewal, recovery or receipt check."""
+    who=binding['成员名']
+    scope=_auto_scope(binding)
+    known=state['异常明细']
+    seen={r['记录号']:r for r in rows if r['类型']=='异常'}
+    job=result.get('任务') or state['现状'].get(getattr(a,'task',None))
+    if not job and a.action in ('finish','tick','resume'):
+        live=[t for t in state['现状'].values() if t['执行端']==who and t['状态']=='执行中']
+        if len(live)==1:job=live[0]
+    if job and (job['执行端']!=who or job['状态']!='执行中'):job=None
+    if job:
+        con.execute('INSERT OR REPLACE INTO issue_context VALUES(?,?)',(scope,json.dumps(job,ensure_ascii=False)))
+    if a.action=='issue':
+        _board_check(job and a.head==job['记录号'],'异常须与本机任务头一致')
+        result['新增异常数']=_record_issues(con,binding,job,_issue_inputs(a.data),known)
+    elif job and result.get('批次目录') and a.action in ('checkpoint','tick','resume'):
+        _record_issues(con,binding,job,_checkpoint_issues(Path(result['批次目录']),job),known)
+    status=result.get('状态','')
+    if a.action=='finish' and result.get('已结束') is False:
+        _record_issues(con,binding,job or {},[dict(事件号='stop-'+a.run,环节='巡检',类别='异常',代码='EARLY_FINISH',
+                       摘要='尚有可执行项，已拦截提前结束',位置='本机巡检',下一步='回读当前任务后继续采集')],known)
+    if a.action=='finish' and a.pause_reason and a.pause_reason!='用户暂停':
+        _record_issues(con,binding,job or {},[dict(事件号='pause-'+a.run,环节='巡检',类别='异常',代码='COLLECTION_PAUSE',
+                       摘要=a.pause_reason,位置='本机巡检',下一步='下轮先核实暂停原因再续查')],known)
+    if status.startswith(('断点异常','本人多项','待核旧批次')) or (result.get('在途记录号') and a.action=='tick'):
+        _record_issues(con,binding,job or {},[dict(事件号='status-'+_fp([status,result.get('在途记录号'),
+                       result.get('冲突任务'),result.get('原因')]),环节='巡检',类别='异常',代码='CHECK_REQUIRED',
+                       摘要=status,位置='本机巡检',下一步='核实断点、任务分配及在途记录')],known)
+    if result.get('失效待核'):
+        _record_issues(con,binding,job or {},[dict(事件号='retired-'+key,环节='投递',类别='异常',
+                       代码='STALE_REQUEST',摘要='已隔离失效请求',位置=key[:16],下一步='按当前任务头核对真实成果') for key in result['失效待核']],known)
+    for rid,row in seen.items():
+        if row['操作端']==who:
+            con.execute('DELETE FROM issue_outbox WHERE scope=? AND rid=?',(scope,rid))
+    queued=con.execute('SELECT rowdata FROM issue_outbox WHERE scope=? ORDER BY rowid',(scope,)).fetchall()
+    if queued:
+        result['异常待回读包数']=len(queued)
+        if state['人员'].get(who)==binding['节点'] and not (binding['角色']=='负责人' and writer_pending(binding)):
+            for (body,) in queued:
+                try:
+                    packet=_auto_export(root,binding,json.loads(body))
+                except (ValueError,OSError,TypeError,KeyError):
+                    result['异常同步提醒']='本机部分异常包损坏，保留原件待核，禁止重建或伪报成功'
+                    continue
+                result.setdefault('异常待投递',[]).append(packet)
+                if len(result['异常待投递'])==8:break
+    if binding['角色']=='负责人' and a.action in ('tick','resume'):
+        result['总表异常分类']=dict(Counter(item['类别'] for _,item in known.values()))
+    return result
+
+
+def _offline_issue(work,inputs,task=None,head=None):
+    """Local-only fallback during transport outages. Export requires a fresh authenticated read."""
+    from contextlib import closing
+    root,node=_collab_home()
+    _board_check(work and work.is_absolute() and work.resolve()==work,'须指定已绑定工作空间')
+    ident=read(_guard_path(root/('workspace-'+_fp(os.path.normcase(str(work)))+'.json')))
+    _board_check(ident['节点']==node and Path(ident['工作空间'])==work,'仅可留存本机的异常')
+    with closing(_auto_journal(root,ident)) as con,con:
+        job={}
+        if task or head:
+            last=con.execute('SELECT job FROM issue_context WHERE scope=?',(_auto_scope(ident),)).fetchone()
+            _board_check(last,'缺少本机历史任务')
+            job=json.loads(last[0])
+            _board_check(job['记录号']==head and job['任务号']==task and job['执行端']==ident['成员名'],
+                         '历史任务不符，不得代报')
+        return {'状态':'仅本机留存，等待在线核对','新增异常数':_record_issues(con,ident,job,inputs,{})}
+
+
+def _capture_error(a,error):
+    """Best effort. Never mask the original failure or capture arbitrary command arguments."""
+    import secrets
+    try:
+        if a.cmd=='incident' or a.cmd=='auto' and a.action=='issue':return
+        work=getattr(a,'workspace',None)
+        if not work and getattr(a,'folder',None):
+            work=next((p for p in a.folder.resolve().parents if (p/'政策归档目标.json').is_file()),None)
+        if not work:return
+        stage={'collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
+               'auto':{'checkpoint':'断点','bind':'绑定','prepare':'回写','confirm':'回读','scheduled':'定时',
+                       'reconcile':'定时','queue':'投递'}.get(a.action,'巡检') if a.cmd=='auto' else '巡检'}.get(a.cmd,'其他')
+        reason=str(error) if type(error) is ValueError else type(error).__name__
+        msg=dict(事件号='cli-'+secrets.token_hex(12),环节=stage,代码='CLI_ERROR',
+                 摘要=reason,位置=a.cmd+' '+str(getattr(a,'action','')),下一步='核实原始报错和输入，按当前权限重试')
+        try:_offline_issue(work,[msg],getattr(a,'task',None),getattr(a,'head',None))
+        except (ValueError,KeyError):_offline_issue(work,[msg])
+    except Exception:
+        print('本次异常未能自动留存，请记录脱敏摘要后补报',file=sys.stderr)
+
+
 def _board_recovery(job,node,now):
     """A new lease for the same assignment, never a backdated extension."""
     from datetime import timedelta
@@ -1179,7 +1449,7 @@ def _board_recovery(job,node,now):
 def _board_state(rows,table):
     check=_board_check
     for row in rows:
-        check(row['类型'] in ('草稿','配置','成员','任务','原件','线索'),'总表记录类型未知')
+        check(row['类型'] in ('草稿','配置','成员','任务','原件','线索','异常'),'总表记录类型未知')
         check(row==_board_event(**{**row,'记录号':''}),'记录被改写，请从变更历史复核 '+row['记录号'])
     drafts=_board_jobs([r for r in rows if r['类型']=='草稿'])
     headers=[r for r in rows if r['类型']=='配置']
@@ -1288,7 +1558,7 @@ def _board_state(rows,table):
             versions.append({**doc,'历史':n<len(entries)-1})
         catalog[row['结果']]=row
     return dict(配置=setup,负责人=boss,人员=people,现状=live,索引=versions,索引头=catalog,
-                待发={k:v for k,v in drafts.items() if k not in live},线索=hints)
+                待发={k:v for k,v in drafts.items() if k not in live},线索=hints,异常明细=_issue_ledger(rows,people,by_event))
 
 
 def _board_current(state,node,task,head):
@@ -1335,6 +1605,9 @@ def board_run(a):
         _board_remember(table,rows)
         view=_board_scope(state,node)
         name=view['本机']
+        if act=='issues':
+            check(name==state['负责人'],'仅负责人设备可导出汇总')
+            return _issue_report(state,a.task,a.out)
         if act=='show':
             if a.task:
                 subset=[r for r in rows if r['任务号']==a.task]
@@ -1432,7 +1705,7 @@ def board_run(a):
 
 def board_parser(sub):
     p=sub.add_parser('board')
-    p.add_argument('action',choices='init join show request publish claim renew submit block accept return reassign hint index verify'.split())
+    p.add_argument('action',choices='init join show issues request publish claim renew submit block accept return reassign hint index verify'.split())
     p.add_argument('--table-id',required=True)
     for k in ('sheet','out','data','delta'):p.add_argument('--'+k,type=Path)
     for k in ('target','space-id','folder-id','name','task','to','text','area','head','result','evidence','comment'):
@@ -2482,8 +2755,6 @@ def auto_binding(a):
             '重复任务复用，遇冲突停写。禁止自动批准或伪造回执。')
     mode=getattr(a,'cadence',None) or 'native'
     _board_check(mode in ('native','hourly','staggered'),'未知巡检周期')
-    _board_check(mode!='hourly' or (ident['角色']=='负责人' and not ident['多人协作']),
-                 '单小时兜底仅用于负责人单机，成员回写需原生半小时或经核实的错峰计划')
     base=dict(工作空间=ident['工作空间'],名称=name,类型='本地',周期分钟=30 if mode=='native' else 60,
               启用=True,提示词=prompt)
     plans=([dict(base,分钟锚点=0),dict(base,名称=name+'-半点',分钟锚点=30)]
@@ -2716,7 +2987,7 @@ def _auto_subject(row, actor):
                  '请求已改变或来源不符')
     _board_check((row['类型'],row['动作']) in {
         ('成员','登记'), ('任务','领取'), ('任务','续期'), ('任务','恢复'), ('任务','提交'), ('任务','受阻'),
-        ('原件','登记'), ('线索','登记')},'投递通道不接受管理操作')
+        ('原件','登记'), ('线索','登记'), ('异常','记录')},'投递通道不接受管理操作')
 
 
 def _auto_join(binding):
@@ -2764,6 +3035,9 @@ def _auto_move(binding,rows,row,*,uid_hash=None,local=False):
         registrations=[json.loads(x['数据']) for x in rows if x['类型']=='成员' and x['操作端']==who]
         check(local or len(registrations)==1 and registrations[0].get('用户摘要')==uid_hash
               and registrations[0]['节点']==state['人员'].get(who),'无法核实上传者与登记成员的对应关系')
+        if row['类型']=='异常':
+            _board_state(rows+[row],table)
+            return
         job=state['现状'].get(row['任务号'])
         check(job and job['执行端']==who,'非本人的任务')
         if operation=='领取':
@@ -2822,7 +3096,11 @@ def _auto_incoming(a,binding,rows):
         root,_=_collab_home()
         check(not a.origin and p==root/_auto_name(row),'负责人仅能就地核对本机生成的采集请求')
         with closing(_auto_journal(root,binding)) as con, con:
-            check(row in _auto_pending(con,_auto_scope(binding)),'无对应本机采集请求')
+            scope=_auto_scope(binding)
+            if row['类型']=='异常':
+                queued=con.execute('SELECT rowdata FROM issue_outbox WHERE scope=? AND rid=?',(scope,row['记录号'])).fetchone()
+                check(row in rows or queued and row==json.loads(queued[0]),'未找到原异常凭据')
+            else:check(row in _auto_pending(con,scope),'无对应本机采集请求')
         if row not in rows:_auto_move(binding,rows,row,local=True)
         return row
     check(present(binding.get('收件目录标识')) and a.origin is not None,'未开启多人协作或缺团队回读的文件来源')
@@ -2869,9 +3147,13 @@ def _auto_journal(root,binding):
     try:
         con.execute('PRAGMA trusted_schema=OFF')
         con.execute('BEGIN IMMEDIATE')
+        con.execute('CREATE TABLE IF NOT EXISTS issue_keys(scope TEXT,item TEXT,digest TEXT,PRIMARY KEY(scope,item))')
+        con.execute('CREATE TABLE IF NOT EXISTS issue_outbox(scope TEXT,rid TEXT,rowdata TEXT,PRIMARY KEY(scope,rid))')
+        con.execute('CREATE TABLE IF NOT EXISTS issue_context(scope TEXT PRIMARY KEY,job TEXT)')
         con.execute('CREATE TABLE IF NOT EXISTS outbox(scope TEXT, rid TEXT, rowdata TEXT, PRIMARY KEY(scope,rid)) WITHOUT ROWID')
         con.execute('CREATE TABLE IF NOT EXISTS checkpoints(slot TEXT PRIMARY KEY, path TEXT UNIQUE, scope TEXT, marks TEXT)')
         con.execute('CREATE TABLE IF NOT EXISTS grants(scope TEXT PRIMARY KEY, lease TEXT, head TEXT)')
+        con.execute('CREATE TABLE IF NOT EXISTS member_segments(scope TEXT PRIMARY KEY, lease TEXT, head TEXT, until_at INTEGER)')
         con.execute('CREATE TABLE IF NOT EXISTS runs(scope TEXT PRIMARY KEY, lease TEXT, until_at INTEGER)')
         con.execute('CREATE TABLE IF NOT EXISTS retired(scope TEXT, rid TEXT, rowdata TEXT, PRIMARY KEY(scope,rid)) WITHOUT ROWID')
         return con
@@ -2900,41 +3182,124 @@ def _batch_path(work,folder):
     return os.path.normcase(str(folder))
 
 
+def _batch_named(folder,job):
+    # A filename is only a hint to stop a fresh start, never an assignment.
+    tag=job['任务号']
+    return any(label and re.search(r'(?<![a-zA-Z0-9])'+re.escape(label)+r'(?![a-zA-Z0-9])',folder.name,re.I)
+               for label in (tag,tag.replace('-','')))
+
+
+def _batch_log(folder,binding,heads):
+    """Some older batches retained auto resume output instead of a team plan."""
+    logs=folder/'logs'
+    if not logs.is_dir() or logs.is_symlink() or getattr(logs.lstat(),'st_file_attributes',0)&0x400:return None
+    matched=None
+    for path in logs.glob('*.json'):
+        try:
+            if _guard_path(path).stat().st_size>4194304:continue
+            obj=read(path)
+        except (OSError,ValueError,RecursionError):continue
+        if not isinstance(obj,dict) or obj.get('允许开工') is not True or not isinstance(obj.get('任务'),dict):continue
+        row=obj['任务']
+        if (not isinstance(row.get('记录号'),str) or heads.get(row['记录号'])!=row
+            or any(obj.get(k,binding[k])!=binding[k] for k in ('节点','用户摘要','表标识','子表标识','初始化记录'))
+            or obj.get('成员名')!=binding['成员名']
+            or obj.get('角色')!=binding['角色'] or not re.fullmatch('[0-9a-f]{32}',str(obj.get('运行号')))):
+            return False
+        matched=True
+    return matched
+
+
 def _batch_discover(work,binding,job,heads):
-    """Migrate only exact prior collaboration receipts, never infer from names or dates."""
+    """Separate linked batches from unbound journals needing independent digests."""
+    linked=set()
+    hints=set()
     def fail(error):
         raise error
     for directory,dirs,files in os.walk(work,onerror=fail):
         parent=Path(directory)
         dirs[:]=[n for n in dirs if n not in ('.git','.venv','__pycache__')
                  and not (parent/n).is_symlink() and not getattr((parent/n).lstat(),'st_file_attributes',0)&0x400]
-        if parent.name!='续查' or '团队查重.json' not in files:continue
-        prior=read(_guard_path(parent/'团队查重.json'))
-        if (prior.get('任务号')==job['任务号'] and prior.get('领取记录') in heads
-            and all(prior.get(k)==binding[k] for k in ('节点','目标'))):
-            yield parent.parent
+        if parent.name!='续查' or parent.parent==work:continue
+        folder=parent.parent
+        if '团队查重.json' in files:
+            prior=read(_guard_path(parent/'团队查重.json'))
+            if (prior.get('任务号')==job['任务号'] and prior.get('领取记录') in heads
+                and all(prior.get(k)==binding[k] for k in ('节点','目标'))):
+                linked.add(folder)
+        elif '任务进度.json' in files:
+            grant=_batch_log(folder,binding,heads)
+            if grant:linked.add(folder)
+            elif job['轮次']=='1' and _batch_named(folder,job):hints.add(folder)
+    return linked,hints
 
 
-def _checkpoint(con,binding,rows,job,requested=None):
+def _batch_blank(folder):
+    """Only a pristine plan, optionally with empty derived queues, may yield its slot."""
+    if any(p.name not in ('plan.json','results.json','栏目任务.json','续查') for p in folder.iterdir()):return False
+    state=folder/'续查'
+    if state.exists() and any(p.name not in ('任务进度.json','待办队列.json','异常记录.json')
+                              or not _guard_path(p).is_file() for p in state.iterdir()):return False
+    data=read(_guard_path(folder/'results.json'))
+    plan=read(_guard_path(folder/'plan.json'))
+    if set(data)!=set(FIELDS)|{'范围号'} or data['范围号']!=plan['范围号']:return False
+    if any(data[k] for k in FIELDS if k!='检索日志') or read(_guard_path(folder/'栏目任务.json'))['子任务']:return False
+    blank=dict.fromkeys(FIELDS['检索日志'].split())
+    if data['检索日志']!=[dict(blank,任务号=t['任务号'],状态='未查',末页确认=False) for t in plan['地区与检索组']]:
+        return False
+    record=state/'任务进度.json'
+    if not record.exists():return True
+    previous=read(record)
+    return not previous['尝试记录'] and not previous['栏目基线']
+
+
+def _batch_history(folder,job,plan,last,report,frozen):
+    """Validate the original plan as recorded. Never re-expand or renumber it."""
+    visits=last['尝试记录']
+    _board_check(last['快照号']==digest([report,frozen,visits]),'旧进度快照与原批次内容不符，禁止覆盖')
+    own={'检索日志:'+t['任务号'] for t in plan['地区与检索组'] if t['地区']==job['地区']}
+    _board_check(any(visits.get(key) for key in own),'无本任务地区的实际检索尝试，禁止凭地名关联')
+    for key,items in visits.items():
+        for item in items:
+            payload={k:v for k,v in item.items() if k not in ('记录号','登记时间')}
+            _board_check(item['编号']==key and digest(payload)==item['记录号']
+                         and file_facts(folder,item['证据'])['摘要值']==item['摘要值'],
+                         '旧尝试或证据摘要不符，保留原件复核')
+
+
+def _checkpoint(con,binding,rows,job,requested=None,expect_scope=None,expect_snapshot=None):
     """Pin one local batch to one assignment. Renewals change only the ledger head."""
     check=_board_check
     work=Path(binding['工作空间'])
     slot=_fp([_auto_scope(binding),job['任务号'],job['轮次']])
-    heads={r['记录号'] for r in rows if r['类型']=='任务' and r['任务号']==job['任务号']
+    heads={r['记录号']:r for r in rows if r['类型']=='任务' and r['任务号']==job['任务号']
            and r['轮次']==job['轮次'] and r['状态']=='执行中' and r['执行端']==binding['成员名']}
+    check(heads.get(job['记录号'])==job,'执行端、本轮任务或任务头不符')
+    pinned=expect_scope is not None or expect_snapshot is not None
+    check(not pinned or (requested and present(expect_scope) and present(expect_snapshot)),
+          '旧批迁移须同时指定原目录、范围号和快照号')
+    default=work/'任务批次'/slot[:24]
     prior=con.execute('SELECT path,scope,marks FROM checkpoints WHERE slot=?',(slot,)).fetchone()
+    if pinned and prior and Path(prior[0])==default and requested!=default:
+        _batch_path(work,default)
+        check(set(json.loads(prior[2]))<={'journal'} and _batch_blank(default),
+              '已登记的默认批次存在进展，禁止切换')
+        prior=None
     if prior:
         folder=Path(prior[0])
     else:
-        default=work/'任务批次'/slot[:24]
         _batch_path(work,default)
-        choices=set(_batch_discover(work,binding,job,heads))
-        if default.exists():choices.add(default)
-        if requested:choices.add(requested)
-        check(len(choices)<=1,'同轮有多个可能的工作副本，暂停合并或重建')
-        if not choices:
+        linked,hints=_batch_discover(work,binding,job,heads)
+        check(len(linked)<=1,'同轮有多个可能的工作副本，暂停合并或重建')
+        if hints and not linked:
+            if not requested:
+                return {'断点状态':'待核旧批次','候选批次目录':sorted(map(str,hints))}
+            check(requested in hints and pinned,'存在原进度，须指定历史目录和独立保存的范围号、快照号')
+        folder=next(iter(linked),None) or requested or default
+        if folder!=default and default.exists():
+            check(_batch_blank(default),'默认目录已有记录，多个批次禁止自动合并')
+        if folder==default and not requested and not default.exists():
             return {'断点状态':'未登记','建议批次目录':str(default)}
-        folder=choices.pop()
     path=_batch_path(work,folder)
     check(not requested or requested==folder,'同一任务轮次禁止切换批次')
     plan=read(_guard_path(folder/'plan.json'))
@@ -2952,7 +3317,16 @@ def _checkpoint(con,binding,rows,job,requested=None):
         check(old['领取记录'] in heads and old['范围号']==scope and old['任务号']==job['任务号']
               and all(old[k]==binding[k] for k in ('节点','目标')),'旧工作副本来自其他任务、节点或轮次')
     _guard_path(state/'任务进度.json')
-    _,last=check_baseline(folder,plan)
+    frozen,last=check_baseline(folder,plan)
+    if pinned:
+        check(scope==expect_scope and last.get('快照号')==expect_snapshot,'旧批范围号或快照号不符')
+    migrating=not prior and not proof.exists() and folder!=default
+    if migrating:
+        grant=_batch_log(folder,binding,heads)
+        check(grant or (grant is None and pinned and _batch_named(folder,job) and job['轮次']=='1'),
+              '缺本轮原始开工记录，禁止混用任务或轮次')
+        check(last,'缺失原任务进度，禁止空批次覆盖')
+        _batch_history(folder,job,plan,last,audit(plan,data,folder),frozen)
     visits=last.get('尝试记录',{})
     marks={_fp([key,item]) for key,items in visits.items() for item in items}
     marks.update(_fp([key,val]) for key,val in last.get('栏目基线',{}).items())
@@ -2973,10 +3347,19 @@ def _checkpoint(con,binding,rows,job,requested=None):
         own=[item for item in queue if item.get('地区',job['地区'])==job['地区']]
         own.sort(key=lambda item:'断点' not in item)
         last['本批']=own[:8]
+    # A speculative empty default must not claim the slot before explicit registration.
+    if not (requested or prior or proof.exists() or migrating) and _batch_blank(folder):
+        return {'断点状态':'未登记','批次目录':str(folder),'范围号':scope}
     con.execute('INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)',(slot,path,scope,json.dumps(sorted(marks))))
     return {'断点状态':'已登记' if requested else '复用原批次','批次目录':str(folder),'范围号':scope,
             '已留尝试数':sum(len(items) for items in visits.values()),
             **{k:last[k] for k in ('快照号','可执行数','受限待核数','下一动作','本批') if k in last}}
+
+
+def _segment_end(con,scope,run,head):
+    row=con.execute('SELECT until_at FROM member_segments WHERE scope=? AND lease=? AND head=?',
+                    (scope,run,head)).fetchone()
+    return row[0] if row else None
 
 
 def _collab_run_guard(a,folder,node,job,rows):
@@ -2999,6 +3382,8 @@ def _collab_run_guard(a,folder,node,job,rows):
             _board_check(grant==(run,job['记录号']) and ident['节点']==node and ident['表标识']==a.table_id and saved==(slot,)
                          and current and run==current[0] and current[1]>_board_time().timestamp(),
                          '旧巡检窗口、错误批次或缺少 --auto-run，须重读总表后续做')
+            end=_segment_end(con,scope,run,job['记录号'])
+            _board_check(end is None or end>_board_time().timestamp(),'本段已结束，请重新回读总表并申请续期')
             _checkpoint(con,ident,rows,job)
     except sqlite3.Error as exc:
         raise ValueError('无法核实本机巡检窗口') from exc
@@ -3023,6 +3408,23 @@ def _auto_work(a,binding,rows,state,root,con):
     safe=bool(a.run and active and active[0]==a.run and active[1]>epoch)
     if a.action=='finish':
         _board_check(safe,'本轮已失效，不能结束其他轮次')
+        grant=con.execute('SELECT head FROM grants WHERE scope=? AND lease=?',(scope,a.run)).fetchone()
+        if grant and not _auto_pending(con,scope):
+            for job in state['现状'].values():
+                if job['记录号']!=grant[0] or job['地区']=='统筹':continue
+                slot=_fp([scope,job['任务号'],job['轮次']])
+                saved=con.execute('SELECT path FROM checkpoints WHERE slot=?',(slot,)).fetchone()
+                if not saved:break
+                folder=Path(saved[0])
+                try:
+                    _batch_path(Path(binding['工作空间']),folder)
+                    queue=read(_guard_path(folder/'续查'/'待办队列.json'))
+                    remaining=sum(t.get('地区',job['地区'])==job['地区'] for t in queue['可执行'])
+                except (ValueError,TypeError,OSError,KeyError,AttributeError):break
+                if remaining and not a.pause_reason and active[1]-epoch>120 and _board_deadline(job['期限'])>now:
+                    return {'状态':'仍有可执行项，先续查或说明暂停原因','运行号':a.run,
+                            '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False}
+                break
         con.execute('DELETE FROM runs WHERE scope=?',(scope,))
         return {'状态':'已结束本机本轮','总表已更改':False}
     if a.action=='heartbeat':
@@ -3031,7 +3433,7 @@ def _auto_work(a,binding,rows,state,root,con):
         return {'状态':'本机已续期','截止秒':epoch+1500}
     if a.action=='tick' and active and active[1]>epoch:
         return {'状态':'本机已有巡查在执行','允许开工':False}
-    if a.action in ('queue','resume','checkpoint'):_board_check(safe,'仅本机有效执行轮可提交')
+    if a.action in ('queue','resume','checkpoint','issue'):_board_check(safe,'仅本机有效执行轮可提交')
     if a.action=='tick':
         run=secrets.token_hex(16)
         con.execute('INSERT OR REPLACE INTO runs VALUES (?,?,?)',(scope,run,epoch+1500))
@@ -3039,6 +3441,9 @@ def _auto_work(a,binding,rows,state,root,con):
     if a.action in ('tick','resume'):
         con.execute('DELETE FROM grants WHERE scope=?',(scope,))
     summary={'运行号':run,'角色':binding['角色'],'成员名':binding['成员名'],'允许开工':False}
+    if a.action=='issue':
+        _board_current(state,binding['节点'],a.task,a.head)
+        return {**summary,'状态':'异常已留存，等待总表回读','任务':state['现状'][a.task]}
     view=_board_scope(state,binding['节点'])
     local=binding['角色']=='负责人'
     if local:
@@ -3054,11 +3459,14 @@ def _auto_work(a,binding,rows,state,root,con):
     if len(owned)>1:
         return {**summary,'状态':'本人多项执行中，暂停并核对分配','冲突任务':[t['任务号'] for t in owned]}
     summary['失效待核']=[]
+    confirmed=set()
     pending=[];seen={r['记录号']:r for r in rows}
     for event in _auto_pending(con,scope):
         key=event['记录号']
         if key in seen:
             _board_check(seen[key]==event,'回读内容冲突')
+            if event['类型']=='任务' and event['动作'] in ('领取','续期','恢复'):
+                confirmed.add(key)
             con.execute('DELETE FROM outbox WHERE scope=? AND rid=?',(scope,key))
             continue
         job=state['现状'].get(event['任务号'])
@@ -3084,12 +3492,14 @@ def _auto_work(a,binding,rows,state,root,con):
             _auto_move(binding,rows,row,uid_hash=binding['用户摘要'],local=local)
             con.execute('INSERT INTO outbox VALUES(?,?,?)',(scope,row['记录号'],json.dumps(row,ensure_ascii=False)))
             pending.append(row)
+        if not local and pending:
+            con.execute('DELETE FROM grants WHERE scope=?',(scope,))
         return {**summary,'状态':reason,'待投递或核对':[_auto_export(root,binding,r) for r in pending],
                 '新生成':row['记录号'] if row else None,'收件目录标识':binding['收件目录标识']}
     if a.action=='checkpoint':
         job=_board_current(state,binding['节点'],a.task,a.head)
         _board_check(not pending and a.folder and job['地区']!='统筹','先核对待投递记录，指定采集批次目录')
-        return {**summary,**_checkpoint(con,binding,rows,job,a.folder),'状态':'断点已核对，重新检查执行权'}
+        return {**summary,**_checkpoint(con,binding,rows,job,a.folder,a.expect_scope,a.expect_snapshot),'状态':'断点已核对，重新检查执行权'}
     if a.action in ('tick','resume'):
         if pending:
             return emit()
@@ -3105,8 +3515,20 @@ def _auto_work(a,binding,rows,state,root,con):
                 return {**summary,'状态':'断点异常，保留原件并暂停本任务','原因':str(exc)}
         if _board_deadline(job['期限'])<=now:
             return emit(_board_recovery(job,binding['节点'],now),'等待恢复确认')
-        if (_board_deadline(job['期限'])-now).total_seconds()<=3900:
-            return emit(_auto_make(a,binding,job,'renew'),'等待续期确认')
+        left=(_board_deadline(job['期限'])-now).total_seconds()
+        if left<=3900:
+            # A collector may first see every owner acknowledgement an hour late.
+            # Permit one bounded segment on that exact head, never on a pending request.
+            head=job['记录号']
+            end=_segment_end(con,scope,run,head)
+            if not local and head in confirmed and left>1500 and end is None:
+                end=epoch+min(600,int(left)-1500)
+                con.execute('INSERT OR REPLACE INTO member_segments VALUES(?,?,?,?)',(scope,run,head,end))
+            if local or left<=1500 or end is None or end<=epoch:
+                return emit(_auto_make(a,binding,job,'renew'),'等待续期确认')
+            summary.update(本段截止=datetime.fromtimestamp(end,now.tzinfo).isoformat(),本段结束前申请续期=True)
+        if summary.get('断点状态')=='待核旧批次':
+            return {**summary,'状态':'待核旧批次，禁止另建','任务':job}
         con.execute('INSERT OR REPLACE INTO grants VALUES(?,?,?)',(scope,run,job['记录号']))
         return {**summary,'状态':'续做本人任务','允许开工':True,'任务':job,
                 '待核线索':[x for x in view['待查线索'] if x['地区']==job['地区']]}
@@ -3114,8 +3536,12 @@ def _auto_work(a,binding,rows,state,root,con):
     job=_board_current(state,binding['节点'],a.task,a.head)
     if pending and (a.event not in ('index','hint') or any(r['类型']=='任务' for r in pending)):
         return emit()
+    if not local and a.event!='renew':
+        end=_segment_end(con,scope,run,job['记录号'])
+        _board_check(end is None or end>epoch,'本段已结束，请重新回读总表并申请续期')
     if job['地区']!='统筹' and a.event!='renew':
         checkpoint=_checkpoint(con,binding,rows,job)
+        _board_check(checkpoint['断点状态']!='待核旧批次','须先核验并绑定历史进度')
         if a.event in ('submit','block') and '批次目录' in checkpoint:
             plan=_auto_observation(Path(checkpoint['批次目录'])/'续查'/'团队查重.json')
             _board_check(plan.get('领取记录')==job['记录号'] and plan.get('上传恢复')==[]
@@ -3142,18 +3568,26 @@ def auto_run(a):
         if a.action in ('prepare','confirm','resolve'):
             return _auto_coordinator(a,binding,rows)
         with closing(_auto_journal(root,binding)) as con, con:
-            return _auto_work(a,binding,rows,state,root,con)
+            result=_auto_work(a,binding,rows,state,root,con)
+            if a.action in ('tick','resume','checkpoint','issue','finish') and result.get('状态')!='本机已有巡查在执行':
+                try:
+                    return _issue_sync(a,binding,rows,state,root,con,result)
+                except (ValueError,TypeError,AttributeError,KeyError,OSError,sqlite3.Error,RecursionError):
+                    if a.action=='issue':raise
+                    result['异常同步提醒']='部分异常未完成归集，保留本机记录，核实后补报'
+            return result
     except sqlite3.Error as exc:
         raise ValueError('巡查状态被占用或不完整，请保留待办') from exc
 
 
 def auto_parser(sub):
     p=sub.add_parser('auto')
-    p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint queue prepare confirm resolve'.split())
+    p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint issue queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
     for key in ('schedule','window','packet','origin','delta','data','folder'):p.add_argument('--'+key,type=Path)
-    for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence'):
+    for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
+    p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 用户暂停'.split())
     p.add_argument('--cadence',choices=('native','hourly','staggered'),default='native')
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
     for key in ('stopped','human'):p.add_argument('--'+key,action='store_true')
@@ -3166,6 +3600,8 @@ def main():
     p=sub.add_parser('plan')
     p.add_argument('--region',action='append',required=True);p.add_argument('--group',action='append',required=True)
     p.add_argument('--topic',required=True)
+    p.add_argument('--exact-region',action='store_true')
+    p.add_argument('--first-id',type=int,default=1)
     p.add_argument('--mode',choices=['topic','delta','backfill','recheck'],default='topic')
     r=sub.add_parser('replay');r.add_argument('csv',type=Path)
     for c in (p,r):
@@ -3193,6 +3629,9 @@ def main():
             q.add_argument('--limit',type=int,default=8);q.add_argument('--record')
     board_parser(sub)
     auto_parser(sub)
+    incident=sub.add_parser('incident')
+    for k in ('workspace','data'):incident.add_argument('--'+k,type=Path,required=True)
+    for k in ('task','head'):incident.add_argument('--'+k)
     sub.add_parser('fields')
     a=par.parse_args()
     code=0
@@ -3203,6 +3642,7 @@ def main():
         elif a.cmd=='fork':info=fork_batch(a.folder,a.out)
         elif a.cmd=='board':info=board_run(a)
         elif a.cmd=='auto':info=auto_run(a)
+        elif a.cmd=='incident':info=_offline_issue(a.workspace,_issue_inputs(a.data),a.task,a.head)
         elif a.cmd=='legacy':info={**legacy_review(a.folder),'关联疑点':legacy_links(a.folder)}
         elif a.cmd=='hash':info=[file_facts(a.folder,p) for p in a.relative]
         else:
@@ -3220,6 +3660,7 @@ def main():
         print(json.dumps(info,ensure_ascii=False,indent=2))
         return code
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
+        _capture_error(a,e)
         par.error(str(e))
 if __name__=='__main__':
     for stream in (sys.stdout,sys.stderr):

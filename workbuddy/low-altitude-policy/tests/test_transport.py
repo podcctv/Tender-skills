@@ -161,6 +161,7 @@ class Relay(unittest.TestCase):
         claim=self.publish()
         self.send(claim)
         run=claim['运行号']
+        self.assertTrue(self.run_auto(self.worker,'resume','--run',run)['允许开工'])
         with self.assertRaisesRegex(ValueError,'续期未延长'):
             self.run_auto(self.worker,'queue','--run',run,'--task','A1','--head',
                           self.rows[-1]['记录号'],'--event','renew')

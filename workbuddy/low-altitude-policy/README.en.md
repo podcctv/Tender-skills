@@ -4,9 +4,11 @@ This skill traces Chinese drone and low-altitude economy policies from county to
 
 ## Local polling and role separation
 
-Use a native 30-minute interval, or two hourly triggers only when their half-hour separation is verified. An authorized solo owner can instead select one hourly trigger. Actual execution must be checked separately from schedule configuration. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
+Use a native 30-minute interval, or two hourly triggers only when their half-hour separation is verified. An authorized owner or collector can instead select one hourly trigger. Actual execution must be checked separately from schedule configuration. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
 
 Version 1.5.0 can resume an expired assignment on the next successful poll after sleep or shutdown. It validates the same device, assignee and round, waits for confirmation in the ledger, then checks the original batch and upload receipts. Update all participants before the first recovery event. Older readers reject the new event type. Existing schedules stay in place.
+
+Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
 ## Install or upgrade
 

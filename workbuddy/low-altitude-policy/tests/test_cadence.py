@@ -2,9 +2,12 @@
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_autobind as fixture
+import test_transport as transport
 
 
 batch = fixture.batch
@@ -35,6 +38,7 @@ class ScheduleCadence(unittest.TestCase):
         native = batch.auto_binding(self.a)
         self.assertEqual(native['周期分钟'], 30)
         self.base_name = native['名称']
+        self.base_prompt = native['提示词']
 
     def plan(self, cadence):
         self.a.action = 'plan'
@@ -80,15 +84,24 @@ class ScheduleCadence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify([*jobs, dict(jobs[0], 名称=self.base_name + '-半点', 任务标识='extra')])
 
-    def test_hourly_not_available_to_collector(self):
-        self.bind(owner=False)
+    def check_hourly_team(self, owner):
+        self.bind(owner=owner, solo=False)
+        jobs = self.plan('hourly')
+        self.assertEqual(jobs[0]['提示词'], self.base_prompt)
+        self.assertIn('负责人兼采集' if owner else '禁止直接改写总表', self.base_prompt)
+        self.assertEqual(self.verify(jobs, 'reconcile')['待创建'], [])
+        receipt = self.verify(jobs)
+        self.assertEqual(receipt['周期分钟'], 60)
+        self.assertFalse(receipt['满足半小时'])
+        self.assertFalse(receipt['已验证实际执行'])
         with self.assertRaises(ValueError):
-            self.plan('hourly')
+            self.verify([dict(jobs[0], 启用=False)], 'reconcile')
 
-    def test_hourly_not_available_to_multiuser_owner(self):
-        self.bind(solo=False)
-        with self.assertRaises(ValueError):
-            self.plan('hourly')
+    def test_explicit_hourly_collector_keeps_original_duties(self):
+        self.check_hourly_team(False)
+
+    def test_explicit_hourly_multiuser_owner_reuses_original_plan(self):
+        self.check_hourly_team(True)
 
     def test_collector_can_use_staggered_pair(self):
         self.bind(owner=False)
@@ -166,3 +179,111 @@ class ScheduleCadence(unittest.TestCase):
             del broken[key]
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 self.verify([first, broken])
+
+
+class MemberCadence(unittest.TestCase):
+    """The owner and collector run at different minutes on two synthetic profiles."""
+    def setUp(self):
+        c = self.c = transport.Relay()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        claim = c.publish()
+        c.run_auto(c.worker, 'finish', '--run', claim['运行号'])
+        c.clock += timedelta(minutes=30)
+        c.send(claim)
+
+    def worker(self, action='tick', *args):
+        return self.c.run_auto(self.c.worker, action, *args)
+
+    def assert_waiting(self, view, action):
+        self.assertFalse(view['允许开工'])
+        self.assertEqual([e['动作'] for e in view['待投递或核对']], [action])
+
+    def test_hourly_collector_can_work_on_every_confirmed_head(self):
+        c = self.c
+        for action in ('领取', '续期', '续期'):
+            c.clock += timedelta(minutes=30)
+            work = self.worker()
+            self.assertTrue(work['允许开工'])
+            self.assertEqual(work['任务']['动作'], action)
+            self.assertTrue(work['本段结束前申请续期'])
+            self.assertEqual(batch._board_deadline(work['本段截止']), c.clock + timedelta(minutes=10))
+            run = work['运行号']
+            renewal = self.worker('queue', '--run', run, '--event', 'renew', '--task', 'A1',
+                                  '--head', work['任务']['记录号'])
+            self.assert_waiting(renewal, '续期')
+            waiting = self.worker('resume', '--run', run)
+            self.assertEqual(renewal['待投递或核对'], waiting['待投递或核对'])
+            self.assertFalse(waiting['允许开工'])
+            self.worker('finish', '--run', run)
+            c.clock += timedelta(minutes=30)
+            c.send(renewal)
+
+    def checkpoint_segment(self):
+        c = self.c
+        c.clock += timedelta(minutes=30)
+        work = self.worker()
+        run, job = work['运行号'], work['任务']
+        folder = Path(work['建议批次目录'])
+        batch.plan(SimpleNamespace(start='2028-01-01', as_of='2030-01-01', mode='topic', topic='模拟',
+                                   group=['X1'], region=[job['地区']], out=folder))
+        self.worker('checkpoint', '--run', run, '--task', 'A1', '--head', job['记录号'], '--folder', folder)
+        args = SimpleNamespace(workspace=c.worker/'active', table_id=c.table, auto_run=run)
+        return work, args, folder
+
+    def test_checkpoint_and_heartbeat_do_not_extend_first_work_segment(self):
+        c = self.c
+        work, args, folder = self.checkpoint_segment()
+        run, job = work['运行号'], work['任务']
+        c.clock += timedelta(minutes=6)
+        self.worker('heartbeat', '--run', run)
+        again = self.worker('resume', '--run', run)
+        self.assertTrue(again['允许开工'])
+        self.assertEqual(again['本段截止'], work['本段截止'])
+        with c.profile(c.worker):
+            node = batch._collab_home()[1]
+            batch._collab_run_guard(args, folder, node, job, c.rows)
+            c.clock += timedelta(minutes=4)
+            with self.assertRaisesRegex(ValueError, '本段已结束'):
+                batch._collab_run_guard(args, folder, node, job, c.rows)
+        self.assert_waiting(self.worker('resume', '--run', run), '续期')
+
+    def test_request_revokes_grant_before_new_acknowledgement(self):
+        c = self.c
+        work, args, folder = self.checkpoint_segment()
+        run, job = work['运行号'], work['任务']
+        with c.profile(c.worker):
+            node = batch._collab_home()[1]
+            batch._collab_run_guard(args, folder, node, job, c.rows)
+            waiting = self.worker('queue', '--run', run, '--task', 'A1', '--head', job['记录号'],
+                                  '--event', 'renew')
+            self.assert_waiting(waiting, '续期')
+            with self.assertRaises(ValueError):
+                batch._collab_run_guard(args, folder, node, job, c.rows)
+
+    def test_near_expiry_renews_without_granting_work(self):
+        self.c.clock += timedelta(minutes=65)  # exactly 25 minutes remain
+        self.assert_waiting(self.worker(), '续期')
+
+    def test_owner_offline_until_recovery_and_no_work_before_readback(self):
+        c = self.c
+        c.clock += timedelta(hours=5)
+        proposal = self.worker()
+        self.assert_waiting(proposal, '恢复')
+        self.worker('finish', '--run', proposal['运行号'])
+        c.clock += timedelta(minutes=30)
+        c.send(proposal)
+        c.clock += timedelta(minutes=30)
+        work = self.worker()
+        self.assertTrue(work['允许开工'])
+        self.assertEqual(work['任务']['动作'], '恢复')
+        self.worker('finish', '--run', work['运行号'])
+        self.assert_waiting(self.worker(), '续期')
+
+    def test_earlier_readback_keeps_normal_work_window(self):
+        work = self.worker()
+        self.assertTrue(work['允许开工'])
+        self.assertNotIn('本段截止', work)
+        self.worker('finish', '--run', work['运行号'])
+        self.c.clock += timedelta(minutes=30)
+        self.assert_waiting(self.worker(), '续期')
