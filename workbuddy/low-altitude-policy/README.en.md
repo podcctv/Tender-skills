@@ -4,7 +4,7 @@ This skill traces Chinese drone and low-altitude economy policies from county to
 
 ## Local polling and role separation
 
-Version 1.4.0 supports one local 30-minute WorkBuddy schedule per bound profile. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
+Use a native 30-minute interval, or two hourly triggers only when their half-hour separation is verified. An authorized solo owner can instead select one hourly trigger. Actual execution must be checked separately from schedule configuration. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
 
 ## Install or upgrade
 

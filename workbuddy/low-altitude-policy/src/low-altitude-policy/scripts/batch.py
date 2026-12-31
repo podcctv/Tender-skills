@@ -2396,22 +2396,66 @@ def auto_binding(a):
     prompt=(f'执行{name}。调用 low-altitude-policy，按 references/batch.md 第六节读取当前工作空间绑定、'
             f'真实身份和权限，完整导出唯一在线总表，直接执行 batch.py auto tick，按返回动作处理并回读。{duties}'
             '重复任务复用，遇冲突停写。禁止自动批准或伪造回执。')
-    plan={'工作空间':ident['工作空间']}
-    plan.update(名称=name,类型='本地',周期分钟=30,启用=True,提示词=prompt)
+    mode=getattr(a,'cadence',None) or 'native'
+    _board_check(mode in ('native','hourly','staggered'),'未知巡检周期')
+    _board_check(mode!='hourly' or (ident['角色']=='负责人' and not ident['多人协作']),
+                 '单小时兜底仅用于负责人单机，成员回写需原生半小时或经核实的错峰计划')
+    base=dict(工作空间=ident['工作空间'],名称=name,类型='本地',周期分钟=30 if mode=='native' else 60,
+              启用=True,提示词=prompt)
+    plans=([dict(base,分钟锚点=0),dict(base,名称=name+'-半点',分钟锚点=30)]
+           if mode=='staggered' else [base])
+    effective=60 if mode=='hourly' else 30
+    result={'模式':mode,'名称':name,'周期分钟':effective,'计划':plans,
+            '状态':'仅生成计划，由 WorkBuddy 客户端查重、复用或创建并回读'}
+    if a.action=='plan' and mode=='native':
+        return {**base,'状态':result['状态']}
     if a.action=='plan':
-        return {**plan,'状态':'仅生成计划，由 WorkBuddy 客户端查重、复用或创建并回读'}
-    _board_check(a.action=='scheduled','未知绑定动作')
+        return result
+    _board_check(a.action in ('reconcile','scheduled'),'未知绑定动作')
     data=_auto_observation(a.schedule)
     jobs=data.get('任务')
     _board_check(data.get('清单完整') is True and isinstance(jobs,list) and
-                 all(isinstance(j,dict) and present(j.get('名称')) and present(j.get('任务标识'))
+                 all(isinstance(j,dict) and isinstance(j.get('名称'),str) and present(j['名称'])
+                     and isinstance(j.get('任务标识'),str) and present(j['任务标识'])
                      and isinstance(j.get('提示词'),str) for j in jobs),'缺少完整的本机任务回读')
-    matches=[j for j in jobs if j['名称']==name or name in j['提示词'] or
+    _board_check(len(set(j['任务标识'] for j in jobs))==len(jobs),'客户端计划 ID 重复，请重新读取')
+    matches=[j for j in jobs if j['名称'].startswith(name) or name in j['提示词'] or
              (j.get('工作空间')==ident['工作空间'] and 'batch.py auto tick' in j['提示词'])]
-    _board_check(len(matches)==1 and len({j['任务标识'] for j in jobs})==len(jobs) and
-                 all(type(matches[0].get(k)) is type(v) and matches[0][k]==v for k,v in plan.items()),
-                 '未找到唯一、已启用且身份、工作目录、周期和提示词均一致的定时任务')
-    return {'状态':'已核对客户端回读','名称':name,'任务标识':matches[0]['任务标识'],'周期分钟':30}
+    expected={p['名称']:p for p in plans}
+    found={}
+    times={}
+    stamp=_board_deadline(data['读取时间'].replace('Z','+00:00'))
+    for job in matches:
+        key=job['名称']
+        _board_check(key in expected and key not in found,'已有同组、重名或冲突的巡检计划，停止新建')
+        required=expected[key]
+        _board_check(all(type(job.get(k)) is type(v) and job[k]==v for k,v in required.items()),
+                     '当前计划已暂停或周期、分钟锚点、身份、目录、提示词不符，请保留现场')
+        found[key]=job
+        if mode!='native' or '下一次运行时间' in job:
+            when=job.get('下一次运行时间')
+            _board_check(isinstance(when,str) and present(when),'须读取客户端实际下一次运行时间')
+            nxt=_board_deadline(when.replace('Z','+00:00')).astimezone(_board_time().tzinfo)
+            _board_check(0<(nxt-stamp).total_seconds()<=60*job['周期分钟'] and nxt>_board_time(),
+                         '下次触发时间已过或超出对应周期，请重读')
+            if mode=='staggered':
+                _board_check(nxt.minute==required['分钟锚点'] and not nxt.second and not nxt.microsecond,
+                             '客户端没有按北京时间整点和半点调度')
+            times[key]=nxt
+    missing=[p for p in plans if p['名称'] not in found]
+    if mode=='staggered' and not missing:
+        _board_check(abs((times[name]-times[name+'-半点']).total_seconds())==1800,
+                     '两项实际下次触发时间未相隔 30 分钟')
+    ids=[found[k]['任务标识'] for k in expected if k in found]
+    if a.action=='reconcile':
+        return {**result,'待创建':missing,'已匹配标识':ids,
+                '状态':'只创建缺少的触发项，逐项回读' if missing else '复用原计划，禁止重复创建'}
+    _board_check(not missing,'缺少匹配的本地触发项，当前模式未核实')
+    summary={'状态':'已核对客户端回读','模式':mode,'名称':name,'任务标识列表':ids,
+             '周期分钟':effective,'单项周期分钟':base['周期分钟'],'满足半小时':effective==30,
+             '下次运行时间':[t.isoformat() for t in sorted(times.values())],'已验证实际执行':False}
+    if len(ids)==1:summary['任务标识']=ids[0]
+    return summary
 
 
 
@@ -2850,7 +2894,7 @@ def _auto_work(a,binding,rows,state,root,con):
 def auto_run(a):
     import sqlite3
     from contextlib import closing
-    if a.action in ('bind','plan','scheduled'):return auto_binding(a)
+    if a.action in ('bind','plan','reconcile','scheduled'):return auto_binding(a)
     binding=auto_verified(a)
     root,node=_collab_home()
     _board_check(binding['节点']==node,'当前设备与已绑定设备不符')
@@ -2869,11 +2913,12 @@ def auto_run(a):
 
 def auto_parser(sub):
     p=sub.add_parser('auto')
-    p.add_argument('action',choices='bind plan scheduled tick resume finish heartbeat queue prepare confirm resolve'.split())
+    p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
     for key in ('schedule','window','packet','origin','delta','data'):p.add_argument('--'+key,type=Path)
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence'):
         p.add_argument('--'+key)
+    p.add_argument('--cadence',choices=('native','hourly','staggered'),default='native')
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
     for key in ('stopped','human'):p.add_argument('--'+key,action='store_true')
 
