@@ -65,7 +65,7 @@ def plan(a):
         else:
             nodes['国家']=None
             for i in range(len(parts)):nodes['/'.join(parts[:i+1])]=None
-    groups=list(dict.fromkeys(a.group+['X1','X2']))
+    groups=sorted(set(a.group)) if getattr(a,'exact_groups',False) else list(dict.fromkeys(a.group+['X1','X2']))
     if set(groups)-keys.keys():raise ValueError('未知检索组 '+str(sorted(set(groups)-keys.keys())))
     if len(nodes)*len(groups)>10000:raise ValueError('本次规模超过1万组合，请拆为多个区域批次')
     first=getattr(a,'first_id',1)
@@ -1822,7 +1822,17 @@ def _checkpoint_issues(folder,job):
                            '多条查找路径仍无结果',locate(block['编号']),'更换有依据的官方来源后复核')
     path=_guard_path(base/'团队查重.json')
     if path.exists():
-        for item in read(path).get('上传恢复') or []:
+        proof=read(path)
+        classified=set()
+        for x in proof.get('网页转换核对') or []:
+            key=x['原摘要'];code=x['建议代码']
+            if code not in ('WEB_CONVERSION_CHECK','WEB_RECEIPT_MISSING','WEB_PATH_CONFLICT','WEB_PACKAGE_PENDING'):continue
+            first=(x.get('缺项') or x.get('待核') or [''])[0]
+            text=x['分类']+('，'+first if first else '')
+            yield note(['web-advice',key,code,text,x['下一步']],'异常','归档',code,text,'摘要前缀 '+key[:16],x['下一步'])
+            classified.add(key)
+        for item in proof.get('上传恢复') or []:
+            if item['摘要值'] in classified:continue
             if item['状态']=='网页已隔离待封装登记':
                 yield note(['web',item['摘要值']],'异常','归档','WEB_CONVERSION',
                            '上传后转为网页，已核实派生节点，原件仍待登记','摘要前缀 '+item['摘要值'][:16],
@@ -1856,7 +1866,7 @@ def _issue_sync(a,binding,rows,state,root,con,result):
                        摘要='尚有可执行项，已拦截提前结束',位置='本机巡检',下一步='回读当前任务后继续采集')],known)
     if a.action=='finish' and a.pause_reason and a.pause_reason!='用户暂停':
         _record_issues(con,binding,job or {},[dict(事件号='pause-'+a.run,环节='巡检',类别='异常',代码='COLLECTION_PAUSE',
-                       摘要=a.pause_reason,位置='本机巡检',下一步='下轮先核实暂停原因再续查')],known)
+                       摘要=a.pause_reason,位置='本机巡检',下一步='刷新查重计划，核对原始上传响应或活动记录、派生网页和独立回读' if a.pause_reason=='网页转换待核' else '下轮先核实暂停原因再续查')],known)
     if status.startswith(('断点异常','本人多项','待核旧批次')) or (result.get('在途记录号') and a.action=='tick'):
         _record_issues(con,binding,job or {},[dict(事件号='status-'+_fp([status,result.get('在途记录号'),
                        result.get('冲突任务'),result.get('原因')]),环节='巡检',类别='异常',代码='CHECK_REQUIRED',
@@ -2009,8 +2019,10 @@ def _guide_run(a):
     check(node in state['人员'].values(),'需已登记设备')
     _board_remember(a.table_id,rows)
     guide=state['导航']
+    check(a.action=='plan' or not getattr(a,'feedback',None),'反馈排序仅用于 plan')
     if a.action=='plan':
         info=_guide_plan(state,a.area,a.group or ['通用','X1','X2'])
+        if getattr(a,'feedback',None):info=_learn_apply(info,state,a.feedback)
         if a.out:write(a.out,info)
         return info
     if a.action in ('export','suggest'):
@@ -2154,6 +2166,7 @@ def _guide_plan(state,area,groups):
 
 def _guide_parser(sub):
     p=sub.add_parser('guide')
+    p.add_argument('--feedback',type=Path,action='append',default=[])
     p.add_argument('action',choices=['preview','stage','export','suggest','plan','scan'])
     for key in ('sheet','data','out','html'):p.add_argument('--'+key,type=Path)
     for key in ('area','table-id','url'):p.add_argument('--'+key)
@@ -2330,7 +2343,7 @@ def _move_ledger(rows,boss,versions):
     return head
 
 
-def _move_snapshot(path,a,state,*,historical=False):
+def _move_snapshot(path,a,state,*,historical=False,inventory=False):
     check=_board_check
     check(path and path.parent.name=='logs' and path.suffix.lower()=='.json','请使用本机 logs 下的真实目录回读 JSON')
     path=_guard_path(path.absolute())
@@ -2347,6 +2360,7 @@ def _move_snapshot(path,a,state,*,historical=False):
             web=doc['网页派生'];uid=web['文件标识']
             check(_web_matches(files.get(uid,{}),web),'网页派生节点缺失或内容变化')
             if uid in unlisted:unlisted.remove(uid)
+    if inventory:return files,set(unlisted),sha
     check(not unlisted,'存在未登记实物，先按原路径核销并登记，禁止迁移')
     return snap,sha
 
@@ -2601,6 +2615,10 @@ def _followup(parent,reason,evidence,stamp):
 def _dispatch_fresh(rows,row):
     """Recheck a management proposal against the exact ledger observed before writing."""
     check=_board_check
+    if row['动作'] in ('发布','退回','提议') and row.get('数据'):
+        meta=json.loads(row['数据'])
+        if isinstance(meta,dict) and '排程快照' in meta:
+            _supply_fresh(rows,row,meta)
     if row['动作'] in ('发布','改派') and row['地区']=='统筹':
         check(row['执行端']==row['操作端'],'统筹只能交给负责人')
     if row['动作']=='发布' and row['数据']:
@@ -2619,7 +2637,11 @@ def _dispatch_fresh(rows,row):
         meta=json.loads(row['数据'])
         if '原通过记录' in meta:
             parent=next((r for r in rows if r['类型']=='任务' and r['记录号']==meta['原通过记录']),None)
-            check(parent and row==_followup(parent,row['评语'],row['证据'],row['时间']),'补查须对应原任务验收记录')
+            expected=_followup(parent,row['评语'],row['证据'],row['时间']) if parent else None
+            if expected and '排程快照' in meta:
+                check(all(meta.get(k)==v for k,v in json.loads(expected['数据']).items()),'原单关联不一致')
+                expected=_board_event(**{**expected,'记录号':'','数据':meta})
+            check(parent and row==expected,'补查须对应原任务验收记录')
             check(not any(r['任务号']==row['任务号'] for r in rows),'此验收记录已有补查单')
 
 
@@ -2706,14 +2728,14 @@ def board_run(a):
                     child=_followup(parent,a.comment,a.evidence,now.isoformat())
                     old=next((r for r in rows if r['任务号']==child['任务号'] and r['类型']=='草稿'),None)
                     if old:
-                        check(old['数据']==child['数据'],'补查编号冲突，请核对')
+                        check(all(json.loads(old['数据']).get(k)==v for k,v in json.loads(child['数据']).items()),'补查编号冲突，请核对')
                         return {'状态':'已有补查单，禁止重复创建','补查任务号':old['任务号'],'记录号':[old['记录号']],
                                 '差量行数':0,'原表未改动':True}
                     diff.append(child)
                 else:
                     check(parent['状态'] in ('受阻','待验收'),'保留原分配，超期由原端恢复，禁止重复派发')
                     note=a.comment+('，依据 '+a.evidence if present(a.evidence) else '')
-                    add(**{**{k:v for k,v in parent.items() if k!='时间'},'评语':note,'状态':'退回待补',
+                    add(**{**{k:v for k,v in parent.items() if k!='时间'},'评语':note,'状态':'退回待补','数据':'',
                            '动作':'退回','操作端':name,'上一记录':a.head,'记录号':'','轮次':str(int(parent['轮次'])+1)})
             elif act=='request':
                 check(a.text and a.area and a.task and a.task not in live and a.task not in state['待发'],'请先核对已发和待发的任务，使用独立编号')
@@ -2762,7 +2784,7 @@ def board_run(a):
                     kind={'claim':'领取','renew':'续期','submit':'提交','block':'受阻','accept':'通过','return':'退回','reassign':'改派'}[act]
                     data={**row,'动作':kind,'操作端':name,'上一记录':row['记录号'],'记录号':'','期限':''}
                     data.pop('时间')
-                    if row['动作']=='恢复':data['数据']=''
+                    if row['动作']=='恢复' or (act=='return' and '排程快照' in row['数据']):data['数据']=''
                     if act in ('claim','renew'):
                         check(row['执行端']==name,'只能领取本机任务')
                         if act=='claim':
@@ -3436,6 +3458,7 @@ def collab_run(a,plan,rows):
                 '上传恢复':_upload_resume(folder,root,team,base,rows,by_sha,paths),
                 '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
                 '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
+        detail['网页转换核对']=_gap_web_advice(detail['上传恢复'],files,paths,by_sha)
         save_state(managed(folder)/'团队查重.json',detail)
         return detail
     key=a.key
@@ -4561,6 +4584,11 @@ def _checkpoint(con,binding,rows,job,requested=None,expect_scope=None,expect_sna
     check((not prior or prior[1]==scope) and scope==data['范围号']
           and scope==digest({k:v for k,v in plan.items() if k!='范围号'})
           and any(t['地区']==job['地区'] for t in plan['地区与检索组']),'断点范围或原任务地区不符')
+    card=_supply_history([r for r in rows if r['任务号']==job['任务号']]).get(job['任务号'])
+    if card:
+        check((plan['开始'],plan['基准日'])==(card['开始'],card['基准日']) and
+              sorted((t['地区'],t['检索组']) for t in plan['地区与检索组'])==[(card['地区'],g) for g in card['检索组']],
+              '断点超出或遗漏本轮获准检索组，请复核原分发范围')
     check(all(isinstance(data.get(k),list) for k in FIELDS)
           and _guard_path(folder/'栏目任务.json').is_file(),'缺少批次数据或栏目任务')
     state=folder/'续查'
@@ -4826,13 +4854,28 @@ def auto_run(a):
                 job=result.get('任务') or state['现状'].get(a.task,{})
                 if job.get('地区') and job['地区']!='统筹':
                     try:
-                        groups=['通用','X1','X2']
+                        card=_supply_history([r for r in rows if r['任务号']==job['任务号']]).get(job['任务号'])
+                        if card:
+                            result['排程范围']=card
+                            if result.get('建议批次目录'):result['建批指引']='仅在无旧断点且允许开工时运行 supply open，使用建议批次目录'
+                        groups=card['检索组'] if card else ['通用','X1','X2']
                         if result.get('批次目录'):
                             lines=read(_guard_path(Path(result['批次目录'])/'plan.json'))['地区与检索组']
                             groups=[x['检索组'] for x in lines if x['地区']==job['地区']] or groups
                         result['检索导航']=_guide_plan(state,job['地区'],groups)
+                        if getattr(a,'feedback',None):
+                            result['检索导航']=_learn_apply(result['检索导航'],state,a.feedback)
                     except (ValueError,TypeError,AttributeError,KeyError,OSError,RecursionError):
                         result['导航提醒']='未生成检索路线，按原计划逐项核查并记录异常'
+            if result.get('批次目录') and a.action in ('tick','resume','checkpoint'):
+                try:
+                    journal=_guard_path(Path(result['批次目录'])/'续查'/'团队查重.json')
+                    hints=read(journal).get('网页转换核对',[]) if journal.exists() else []
+                    if hints:
+                        result['上轮网页待核']=[x['建议代码'] for x in hints]
+                        result['归档提醒']='先刷新 collab plan 后逐件核对原上传回执和派生网页，核清前保留旧票，禁止移动或重传'
+                except (OSError,KeyError,ValueError,TypeError,AttributeError):
+                    result['归档提醒']='查重历史异常，重读实物前禁止上传'
             if a.action in ('tick','resume','checkpoint','issue','finish') and result.get('状态')!='本机已有巡查在执行':
                 try:
                     return _issue_sync(a,binding,rows,state,root,con,result)
@@ -4846,12 +4889,13 @@ def auto_run(a):
 
 def auto_parser(sub):
     p=sub.add_parser('auto')
+    p.add_argument('--feedback',type=Path,action='append',default=[])
     p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint issue queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
     for key in ('schedule','window','packet','origin','delta','data','folder','old-snapshot','snapshot'):p.add_argument('--'+key,type=Path)
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
-    p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 用户暂停'.split())
+    p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 网页转换待核 用户暂停'.split())
     p.add_argument('--cadence',choices=('native','hourly','staggered'),default='native')
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
     for key in ('stopped','human'):p.add_argument('--'+key,action='store_true')
@@ -5117,6 +5161,11 @@ def main():
     auto_parser(sub)
     _guide_parser(sub)
     _catalog_parser(sub)
+    _territory_parser(sub)
+    _gap_parser(sub)
+    _learn_parser(sub)
+    _supply_parser(sub)
+    _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
     for k in ('workspace','data'):incident.add_argument('--'+k,type=Path,required=True)
@@ -5133,6 +5182,11 @@ def main():
             info=_checkup(a)
             if a.offline and not info['离线通过']:code=3
         elif a.cmd=='catalog':info=_catalog_run(a)
+        elif a.cmd=='territory':info=_territory_run(a)
+        elif a.cmd=='gapscan':info=_gap_run(a)
+        elif a.cmd=='learn':info=_learn_run(a)
+        elif a.cmd=='supply':info=_supply_run(a)
+        elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
         elif a.cmd=='board':info=board_run(a)
         elif a.cmd=='auto':info=auto_run(a)
@@ -5156,8 +5210,18 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        _capture_error(a,e)
+        if a.cmd!='shelf':_capture_error(a,e)
         par.error(str(e))
+# bundle:coordination:start
+# Source checkout only. The installer embeds these reviewed modules in this file.
+def _local_coordination():
+    import runpy
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_')]:
+        mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
+        globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
+_local_coordination()
+# bundle:coordination:end
+
 if __name__=='__main__':
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8',errors='replace')

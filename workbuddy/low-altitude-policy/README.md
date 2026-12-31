@@ -13,6 +13,13 @@
 
 ## 功能特性
 
+### 1.10.0 全国排程、补查、导航反馈和旧目录体检
+
+- `territory split` 按代码、历史行政路径、检索组与时窗拆分。可对比两版计划或仅增排新时间段，区划变化先核边界。
+- `gapscan review` 核对原批次的缺件、分页与冲突。`supply preview` 按成员区域、容量和原任务状态给出建议，保留原端恢复、负责人单写与人工验收。
+- `learn observe`、`merge`、`rank` 将实测归并后排序，不自动启停正式入口。`shelf inspect` 只读检查已登记和未登记实物，网页转换须核对原始凭据。
+- 离线演练可分别运行 `python -IB scripts/batch.py supply demo --out D1` 和 `python -IB scripts/batch.py learn demo --out D2`，只在新目录生成虚构演练数据。
+
 ### 1.9.0 只读联调、页面核验与采购关联
 
 已安装的技能从原更新源检查版本。运行 `python -IB scripts/batch.py checkup --offline` 可一次复算区域、页面、附件、商机与采购链示例。已绑定负责人、采集成员和未登记设备均可单独核对接入条件，不领取、不写表、不修改原调度。只有真实客户端运行历史可用于区分手动和定时。
@@ -57,25 +64,25 @@
 在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
 
 <!-- release:start -->
-[下载 1.9.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.9.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[下载 1.10.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.10.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
 
 ```text
-请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.9.0。
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.10.0。
 只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
 
 1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
-https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.9.0.py?ref=main
-确认响应是文件，path 为 dist/install-1.9.0.py，encoding 为 base64。
-严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.9.0.py。
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.10.0.py?ref=main
+确认响应是文件，path 为 dist/install-1.10.0.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.10.0.py。
 仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
-https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.9.0.py
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.10.0.py
 只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
 全程校验证书，不输出签名链接。
 
 2. 计算安装器文件的 SHA-256，必须等于
 bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
 校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
-python -I -B install-1.9.0.py update --sha256 568246e2abe2eeca8aa94ab4bee066985d75e2ecf9ac4f44518614bae0b838fe
+python -I -B install-1.10.0.py update --sha256 5c566a7e2a39ce42578412e2cc94386d81654042dc4822a0dfc5a9e7e7e315eb
 
 3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
 python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status
