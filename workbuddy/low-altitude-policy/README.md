@@ -2,7 +2,14 @@
 
 此分支用于分发 WorkBuddy 技能 `low-altitude-policy`。支持政策检索、原文与附件核查、版本追溯、政策关系、资金批次及项目阶段整理。联网检索和文档读取需要当前 WorkBuddy 具备相应能力。1.1.0 起，每次独立政策任务先检查 GitHub 发行清单，有新版时自动核验、备份并升级，再用生效版本处理当次请求。无需登录。
 
-[版本清单](release.json) · [下载 1.1.0 技能包](dist/low-altitude-policy-1.1.0.zip) · [查看更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[版本清单](release.json) · [下载 1.2.0 技能包](dist/low-altitude-policy-1.2.0.zip) · [查看更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+
+## 1.2.0 批量调研与团队归档
+
+- 新的批量任务先检查现有范围，持续补查栏目和附件。旧任务结束后用新任务接续，保留原目录。进行中的任务不要并行改写同一份结果或切换本机安装。
+- 在 WorkBuddy 本地任务选用目标模式，给出地区、日期和交付标准。执行者必须核对任务归属、实际分页、候选去向和原件，不得用总数代替证据。疑似错配直接回到待办，受限项单列。软件只校验可计算的记录，内容及效力需要独立判断。
+- 需要团队归档时在请求中指定团队空间及其下的文件夹。资料库实际读写依赖当前 WorkBuddy 客户端及成员权限。仅归档经确认的公开政策原件与附件，按发文层级及地区分目录，先查重、后上传、再核实。无法读取远端原件时保留待核状态。团队名称、绑定及业务资料不进入发布包。
+- [批次命令、续查和团队回执规范](src/low-altitude-policy/references/batch.md)涵盖 plan、fork、replay、next、hash、team 和 audit --strict。回归测试全部采用虚构样例。
 
 ## 已安装的用户
 
@@ -29,7 +36,7 @@
 ```text
 请帮我安装或更新 WorkBuddy 个人技能 low-altitude-policy。
 将下方公开的安装脚本按原始字节下载到独立临时目录。
-https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-policy/workbuddy/low-altitude-policy/dist/install-1.1.0.py
+https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-policy/workbuddy/low-altitude-policy/dist/install-1.2.0.py
 独立计算文件的 SHA-256，必须等于
 5e0eda5147a09bb85d5deed83757ef0f707f49d21fe67489ba18b49436c919f3
 校验成功后用 Python 3.10+ 执行 python -I -B "<安装脚本绝对路径>" update。
@@ -55,6 +62,6 @@ https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-p
 仅从此分支的公开源码构建。不得把本地已安装的目录复制进仓库。按发布清单逐项检查可公开性，并在同一次提交更新源码、发行清单和版本化文件。
 
 1. 在 `src/low-altitude-policy/SKILL.md` 递增三段版本号。保持技能名及已有文件清单兼容。保留唯一的 `<!-- POLICY_TASK -->` 标记及其后的完整任务正文，禁止在正文中递归调用更新入口。变更发行文件集合或更新器协议时先规划兼容迁移，旧更新器会拒绝范围外文件。
-2. 在本 README 所在目录执行 `python -I -B tools/release.py`，再运行 `python -I -B tests/test_update.py -v`。同名发行包禁止变更内容。
+2. 在本 README 所在目录执行 `python -I -B tools/release.py`，再运行 `python -I -B -m unittest discover -s tests -v`。同名发行包禁止变更内容。
 3. 检查公开差异及包内目录，核对版本、脚本摘要和 ZIP 摘要。保留旧版发行文件。向 `workbuddy-low-altitude-policy` 分支提交。更新公开说明中的当前链接和安装脚本校验值。
 4. 从公开端点回读 release.json、安装器和 ZIP，确认与本地摘要一致。已启用 1.1.0 的用户下次调用时自动检查。客户端更新不要求访问其他分支。
