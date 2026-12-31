@@ -2,7 +2,13 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Local polling and role separation
+
+Version 1.4.0 supports one local 30-minute WorkBuddy schedule per bound profile. The original owner can also collect assigned tasks. Only the owner device writes the ledger. Other collectors send requests through a verified team folder and wait for ledger confirmation. Acceptance always requires an explicit owner decision. See section six in [the operations guide](src/low-altitude-policy/references/batch.md). The client must support the required permissions, file metadata and local scheduling.
+
 ## Install or upgrade
+
+If Gitee has not yet mirrored a version, verify the installer and archive against the release manifest in the same trusted commit and use the local archive command in [the Chinese README](README.md). Automatic checks continue to use Gitee.
 
 Open the [Gitee repository](https://gitee.com/Flanker/low-altitude-policy) and copy the installation prompt from the Chinese README into a new local WorkBuddy task. Use a working folder outside the skill directory. The installer requires Python 3.10 or later and uses the standard library.
 

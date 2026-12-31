@@ -1844,7 +1844,7 @@ def collab_run(a,plan,rows):
     region,snap=_board_route(a,folder,config,node)
     files,by_sha,paths,index,unknown,proof=_team_readback(folder,a.snapshot,config,snap)
     base.update(本机归档地区=region,任务号=a.task,领取记录=a.head,未入索引=unknown)
-    if unknown and a.action not in ('settle','plan'):
+    if unknown and a.action not in ('settle','plan','release','done'):
         raise ValueError('存在未入索引原件，先对账，禁止重复采集或上传')
     areas={}
     for task in plan['地区与检索组']:
@@ -2271,6 +2271,614 @@ def pool_channels(folder, plan, rows):
             '说明':'仅为遍历调度，未查证实际网页。待登记任务单独补建，所有回填项仍需逐组核对。'}
 
 
+
+def auto_member(table,uid_hash):
+    return '成员'+_fp([table,uid_hash])[:16]
+
+
+def _auto_observation(path):
+    _board_check(path,'缺少本轮客户端回读')
+    source=_guard_path(Path(path))
+    _board_check(source.is_file() and source.stat().st_size<=4194304,'请核对本轮客户端回读文件')
+    data=read(source)
+    _board_check(isinstance(data,dict) and isinstance(data.get('读取时间'),str)
+                 and -30<=(_board_time()-_board_deadline(data['读取时间'].replace('Z','+00:00'))).total_seconds()<=180,
+                 '回读超时或时区不明，请重新读取')
+    return data
+
+
+def _auto_identity(a,bind=False):
+    """Pin one account, device, workspace and initialization event. Never store the raw UID."""
+    check=_board_check
+    work=Path(a.workspace)
+    check(work.is_absolute() and work.is_dir() and work.resolve()==work and work!=Path(work.anchor)
+          and not getattr(work.lstat(),'st_file_attributes',0)&0x400,'请指定实际工作目录的绝对路径')
+    root,node=_collab_home()
+    check(not work.is_relative_to(root),'协作状态目录不可作工作空间')
+    local=_guard_path(root/('workspace-'+_fp(os.path.normcase(str(work)))+'.json'))
+    old=read(local) if local.exists() else {}
+    check(isinstance(old,dict) and (bind or old),'本工作空间尚未完成绑定')
+    facts=_auto_observation(a.facts)
+    ids={}
+    for k,attr in [('表标识','table_id'),('空间标识','space_id'),('根目录标识','folder_id'),('子表标识','tab_id')]:
+        value=getattr(a,attr,None) or old.get(k)
+        check(present(value) and value==value.strip()==facts.get(k),'团队位置与预置标识不符或首次绑定缺标识')
+        ids[k]=value
+    uid=facts.get('用户UID')
+    check(present(uid) and uid.strip()==uid and len(uid)<=512 and not re.search(r'[\s\x00-\x1f]',uid)
+          and facts.get('节点',node)==node and facts.get('工作空间')==str(work)
+          and facts.get('类型')=='在线CSV' and all(facts.get(k) is True for k in ('完整','可读','可归档')),
+          '客户端身份、目录、在线表类型、完整性或权限未确认')
+    table=ids['表标识']
+    sheet=_guard_path(Path(a.sheet))
+    rows=board_read(sheet)
+    check(facts.get('总表摘要')==hashlib.sha256(sheet.read_bytes()).hexdigest(),'总表导出与本轮客户端回读不符')
+    state=_board_state(rows,table)
+    initial=getattr(a,'initial_id',None) or old.get('初始化记录')
+    setup=state['配置']
+    check(initial==next(r['记录号'] for r in rows if r['类型']=='配置')
+          and all(setup[k]==ids[k] for k in ('表标识','空间标识','根目录标识'))
+          and setup.get('子表标识',ids['子表标识'])==ids['子表标识'] and facts.get('目标')==setup['目标'],
+          '初始化记录、归档目标或团队标识不匹配')
+    boss=state['负责人']
+    owner=state['人员'][boss]
+    uid_hash=_fp(uid)
+    manager=owner==node
+    inbox=facts.get('收件目录标识')
+    solo=manager and inbox in (None,'') and facts.get('收件目录') in (None,'')
+    if solo:
+        inbox=''
+    else:
+        check(present(inbox) and inbox.strip()==inbox and inbox!=ids['根目录标识']
+              and facts.get('收件目录')==setup['目标']+'/协作收件' and facts.get('收件目录唯一') is True
+              and (manager or facts.get('可投递') is True),'协作收件位置、唯一性或投递权未确认')
+    ids['收件目录标识']=inbox
+    registered=next((n for n,v in state['人员'].items() if v==node),None)
+    name=registered or auto_member(table,uid_hash)
+    check(state['人员'].get(name,node)==node and (owner!=node or facts.get('可追加') is True)
+          and (not re.fullmatch(r'成员[0-9a-f]{16}',name) or name==auto_member(table,uid_hash)),
+          '成员名已有其他节点或负责人缺追加权限')
+    for r in rows:
+        if r['类型'] not in ('成员','配置'):continue
+        account=json.loads(r['数据']).get('用户摘要')
+        if r['操作端']==name:
+            check((r['类型']=='配置' and account is None) or account==uid_hash,
+                  '旧成员登记无用户摘要或与当前账号不符，请负责人核查')
+        else:
+            check(account!=uid_hash,'当前账号已在其他节点登记，禁止重复绑定')
+    config=dict(工作空间=str(work),目标=setup['目标'],空间标识=ids['空间标识'],根目录标识=ids['根目录标识'])
+    identity={**config,**ids,'初始化记录':initial,'负责人':boss,'负责人节点':owner,'节点':node,
+              '角色':'负责人' if owner==node else '成员','成员名':name,'用户摘要':uid_hash}
+    # Pin the account across workspaces. A separate, create-only receipt enables
+    # the original owner's inbox without ever editing either initial binding.
+    account=root/'auto-account.json'
+    if not _guard_path(account).exists():
+        for prior in root.glob('workspace-*.json'):
+            known=read(_guard_path(prior))
+            check(known.get('节点')==node and known.get('用户摘要')==uid_hash,'此设备已绑定另一账号')
+    pins=[(account,{'节点':node,'用户摘要':uid_hash})]
+    base=identity
+    upgrade=_guard_path(root/('inbox-'+_fp(table)+'.json'))
+    if manager and old.get('收件目录标识')=='' and inbox:
+        check(upgrade.exists() or (bind and facts.get('收件目录唯一') is True),
+              '请负责人核实唯一收件目录后重新绑定，以开启多人协作')
+        base={**identity,'收件目录标识':''}
+        pins.append((upgrade,identity))
+    else:
+        check(not upgrade.exists(),'已启用多人协作，不能撤销或替换收件目录')
+    pins.extend([(local,base),(root/('table-'+_fp(table)+'.json'),base),(work/'政策归档目标.json',config)])
+    for path,value in pins:
+        check(read(path)==value if _guard_path(path).exists() else bind,
+              '账号、节点、工作空间或团队绑定冲突，禁止切换或覆盖')
+    _board_remember(table,rows)
+    if bind:
+        for path,value in pins:
+            if not path.exists():
+                try:write(path,value)
+                except FileExistsError:pass
+            check(read(_guard_path(path))==value,'并发绑定冲突，停止操作')
+    return {**identity,'已登记':bool(registered),'多人协作':bool(inbox),
+            '职责':['管理','采集'] if manager else ['采集']}
+
+
+def auto_verified(a):
+    return _auto_identity(a)
+
+
+def auto_binding(a):
+    """Produce a plan or check a client readback. This code never schedules a job."""
+    if a.action=='bind':
+        return {**_auto_identity(a,True),'状态':'已绑定本机'}
+    ident=auto_verified(a)
+    name='低空政策巡检-'+_fp([ident['表标识'],ident['用户摘要'],ident['节点']])[:16]
+    duties=('负责人兼采集，单计划先管理再采集。先核对在途写入，已启用多人协作时处理收件，再做已分配给本人的采集任务。'
+            if ident['角色']=='负责人' else '仅采集本人已分配的任务，经协作收件投递，禁止直接改写总表。')
+    prompt=(f'执行{name}。调用 low-altitude-policy，按 references/batch.md 第六节读取当前工作空间绑定、'
+            f'真实身份和权限，完整导出唯一在线总表，直接执行 batch.py auto tick，按返回动作处理并回读。{duties}'
+            '重复任务复用，遇冲突停写。禁止自动批准或伪造回执。')
+    plan={'工作空间':ident['工作空间']}
+    plan.update(名称=name,类型='本地',周期分钟=30,启用=True,提示词=prompt)
+    if a.action=='plan':
+        return {**plan,'状态':'仅生成计划，由 WorkBuddy 客户端查重、复用或创建并回读'}
+    _board_check(a.action=='scheduled','未知绑定动作')
+    data=_auto_observation(a.schedule)
+    jobs=data.get('任务')
+    _board_check(data.get('清单完整') is True and isinstance(jobs,list) and
+                 all(isinstance(j,dict) and present(j.get('名称')) and present(j.get('任务标识'))
+                     and isinstance(j.get('提示词'),str) for j in jobs),'缺少完整的本机任务回读')
+    matches=[j for j in jobs if j['名称']==name or name in j['提示词'] or
+             (j.get('工作空间')==ident['工作空间'] and 'batch.py auto tick' in j['提示词'])]
+    _board_check(len(matches)==1 and len({j['任务标识'] for j in jobs})==len(jobs) and
+                 all(type(matches[0].get(k)) is type(v) and matches[0][k]==v for k,v in plan.items()),
+                 '未找到唯一、已启用且身份、工作目录、周期和提示词均一致的定时任务')
+    return {'状态':'已核对客户端回读','名称':name,'任务标识':matches[0]['任务标识'],'周期分钟':30}
+
+
+
+def _write_fresh(state, event, now):
+    """Only live task heads may authorize a new member write."""
+    check = _board_check
+    when = _board_deadline(event['时间'])
+    check((when-now).total_seconds() <= 5, '记录时间晚于本机时间，请校时后重新核实')
+    task = event['任务号']
+    old = state['现状'].get(task)
+    if event['类型'] == '任务':
+        check(event['上一记录'] == (old['记录号'] if old else ''), '任务已变化，请读取最新状态')
+        if event['动作'] in ('续期', '提交', '受阻'):
+            check(old and _board_deadline(old['期限']) > now, '原领取已到期，禁止补写')
+        if event['状态'] == '执行中':
+            end = _board_deadline(event['期限'])
+            check(end > now, '领取已过期，禁止写入')
+            if event['动作'] == '续期':
+                check(end > _board_deadline(old['期限']), '续期未延长有效期')
+    elif event['类型'] in ('原件', '线索'):
+        head = json.loads(event['数据'])['领取记录']
+        check(old and old['记录号'] == head and old['状态'] == '执行中'
+              and _board_deadline(old['期限']) > now, '原件或线索的领取已变化或到期')
+
+
+def writer_pending(binding):
+    """Return only the unresolved write ID for this pinned owner, never a second grant."""
+    import sqlite3
+    from contextlib import closing
+    root, node = _collab_home()
+    _board_check(binding.get('角色') == '负责人' and binding.get('节点') == node
+                 and binding.get('负责人节点',node) == node, '仅负责人可读取本机在途记录')
+    db = root/'board-writer.sqlite3'
+    for ext in ('','-journal','-wal','-shm'):
+        _guard_path(Path(str(db)+ext))
+    if not db.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(db,timeout=10)) as con:
+            con.execute('PRAGMA trusted_schema=OFF')
+            found = con.execute("SELECT rid FROM attempts WHERE tab=? AND state='pending'",
+                                (_fp(binding['表标识']),)).fetchone()
+            return found[0] if found else None
+    except sqlite3.Error as exc:
+        raise ValueError('无法读取本机在途记录，停止写入') from exc
+
+
+def auto_write(a, binding, rows, delta):
+    """Authorize one coordinate write locally, or reconcile an observed result. No network I/O."""
+    import io
+    import sqlite3
+    from contextlib import closing
+
+    check = _board_check
+    action = a.action
+    check(action in ('prepare', 'confirm', 'resolve'), '未知写入步骤')
+    check(isinstance(delta, list) and len(delta) == 1, '每次仅允许一条差量')
+    event = _board_row(delta[0], set())
+    rid = event['记录号']
+    check(event == _board_event(**{**event, '记录号': ''}), '差量记录被改写')
+    table = binding['表标识']
+    root, node = _collab_home()
+    state = _board_state(rows, table)
+    boss = state['负责人']
+    check(binding.get('角色') == '负责人' and binding.get('负责人') == boss == binding.get('成员名')
+          and binding.get('节点') == node == state['人员'][boss], '仅已绑定的负责人固定设备可写总表')
+    check(all(binding.get(k) == state['配置'][k] for k in ('空间标识','根目录标识','目标'))
+          and present(binding.get('子表标识')), '绑定与总表配置不符')
+    check(a.window, '须提供本轮实测表区记录')
+    path = _guard_path(Path(a.window))
+    check(path.is_file() and path.stat().st_size <= 32768, '表区记录缺失或过大')
+    win = read(path)
+    check(isinstance(win, dict) and all(win.get(k) == binding[k] for k in ('表标识','子表标识')),
+          '表区与绑定的表或子表不符')
+    check(present(win.get('读取时间')), '表区缺少读取时间')
+    observed = _board_deadline(win['读取时间'].replace('Z','+00:00'))
+    confirm = action == 'confirm'
+    before = rows[:-1] if confirm else rows
+    if confirm:
+        check(rows and rows[-1] == event, '尾行未核符，保留在途记录，禁止重写')
+    check(not any(row['记录号'] == rid for row in before), '差量已出现，禁止重复写入')
+    n = len(before) + 2
+    address = f'A{n}:R{n}'
+    check(win.get('已用区域') == f'A1:R{len(rows)+1}' and win.get('目标区域') == address
+          and win.get('目标全空') is (not confirm), '已用范围、目标坐标或实测空行不符')
+    check(all(count(win.get(k)) and win[k] >= size for k, size in (('容量行数',n),('容量列数',18))),
+          '表格容量不足，请核实后再操作')
+    if action == 'prepare':
+        _board_state(rows+[event], table)
+    if action == 'resolve':
+        check(getattr(a, 'stopped', False) is True, '须核实原请求已终止，无在途写入')
+    line = io.StringIO(newline='')
+    csv.writer(line, lineterminator='\r\n').writerow([event[k] for k in BOARD_FIELDS])
+    body = line.getvalue().removesuffix('\r\n')
+    check(len(body.encode('utf-8')) + 2 <= _BOARD_LINE, '差量行过大')
+
+    tab = _fp(table)
+    base = _fp(before)
+    proof = _fp([binding['子表标识'], node, address, base, event])
+    db = root/'board-writer.sqlite3'
+    for ext in ('','-journal','-wal','-shm'):
+        _guard_path(Path(str(db)+ext))
+    result = {'允许写入':False, '目标区域':address, '记录号':rid}
+    try:
+        with closing(sqlite3.connect(db, timeout=10)) as con, con:
+            con.execute('PRAGMA trusted_schema=OFF')
+            con.execute('BEGIN IMMEDIATE')
+            con.execute('CREATE TABLE IF NOT EXISTS attempts(tab TEXT, rid TEXT, proof TEXT, started REAL, state TEXT, PRIMARY KEY(tab,rid))')
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS only_pending ON attempts(tab) WHERE state='pending'")
+            con.execute('CREATE TABLE IF NOT EXISTS baseline(tab TEXT PRIMARY KEY, size INTEGER, content TEXT)')
+            current = con.execute('SELECT size,content FROM baseline WHERE tab=?',(tab,)).fetchone()
+            if current:
+                size, content = current
+                check(len(rows) >= size and _fp(rows[:size]) == content,
+                      '历史行顺序或内容改变，停止写入并核对')
+            prior = con.execute('SELECT proof,started,state FROM attempts WHERE tab=? AND rid=?',(tab,rid)).fetchone()
+            now = _board_time()
+            check(-5 <= (now-observed).total_seconds() <= 60, '实测表区过期或时钟异常，请重新读取')
+            if action == 'prepare':
+                if prior:
+                    check(prior[2] == 'cancelled' and observed.timestamp() > prior[1],
+                          '差量在途、已确认或未在解锁后重新实测，禁止重发')
+                check(not con.execute("SELECT 1 FROM attempts WHERE tab=? AND state='pending'",(tab,)).fetchone(),
+                      '总表仍有在途记录，请先确认或核实终止')
+                _write_fresh(state, event, now)
+                if prior:
+                    con.execute("DELETE FROM attempts WHERE tab=? AND rid=? AND state='cancelled'",(tab,rid))
+                con.execute("INSERT INTO attempts VALUES (?,?,?,?,'pending')",
+                            (tab,rid,proof,max(now.timestamp(),observed.timestamp())))
+                result.update(状态='仅准在原表指定空行写一次，写后立即回读',允许写入=True,数据行=body)
+            else:
+                check(prior and prior[0] == proof, '无对应在途记录，或快照前缀、差量及子表不一致')
+                check(prior[2] == 'pending' or (confirm and prior[2] == 'confirmed'), '原差量已撤销或已确认')
+                if confirm:
+                    check(observed.timestamp() >= prior[1], '请在写入后重新读取')
+                    status = '已核对整表及尾行'
+                    if event['状态'] == '执行中' and _board_deadline(event['期限']) <= now:
+                        status += '，领取已过期，不得继续执行'
+                else:
+                    check(observed.timestamp() > prior[1], '终止后须重新读取整表及目标空行')
+                    con.execute('UPDATE attempts SET started=? WHERE tab=? AND rid=?',
+                                (max(now.timestamp(),observed.timestamp()),tab,rid))
+                    status = '已核实未写入，须重新实测和审核，禁止沿用旧许可'
+                con.execute('UPDATE attempts SET state=? WHERE tab=? AND rid=?',
+                            ('confirmed' if confirm else 'cancelled',tab,rid))
+                result.update(状态=status)
+            _board_remember(table, rows)
+            con.execute('INSERT OR REPLACE INTO baseline VALUES(?,?,?)',(tab,len(rows),_fp(rows)))
+    except sqlite3.Error as exc:
+        raise ValueError('无法确认本机总表写入记录，请停止远端操作') from exc
+    return result
+
+
+
+
+# WorkBuddy supplies the verified team identity, scoped listing and the scheduler.
+# Members publish immutable transport requests. Only the pinned owner writes A:R.
+def _auto_packet(binding,row):
+    info={k:binding[k] for k in ('表标识','子表标识','初始化记录','收件目录标识')}
+    if row['操作端']==binding['负责人']:info['收件目录标识']=''
+    return {'格式':'policy-event-1',**info,'行':row}
+
+
+def _auto_name(row):
+    return 'policy-'+row['记录号']+'.txt'
+
+
+def _auto_subject(row, actor):
+    _board_check(row['操作端']==actor and row['记录号']==_board_event(**{**row,'记录号':''})['记录号'],
+                 '请求已改变或来源不符')
+    _board_check((row['类型'],row['动作']) in {
+        ('成员','登记'), ('任务','领取'), ('任务','续期'), ('任务','提交'), ('任务','受阻'),
+        ('原件','登记'), ('线索','登记')},'投递通道不接受管理操作')
+
+
+def _auto_join(binding):
+    return _board_event(类型='成员',动作='登记',状态='待分配',操作端=binding['成员名'],
+                        数据={'节点':binding['节点'],'用户摘要':binding['用户摘要']},时间=_board_time().isoformat())
+
+
+def _auto_make(a,binding,job,event):
+    """Generate a verified board delta in an isolated directory with no remote effects."""
+    with tempfile.TemporaryDirectory() as d:
+        args=argparse.Namespace(action=event,sheet=a.sheet,table_id=binding['表标识'],
+            task=job['任务号'],head=job['记录号'],out=Path(d)/'proposed.csv',data=a.data,
+            result=a.result,evidence=a.evidence,human=False,stopped=False)
+        result=board_run(args)
+        if not args.out.exists():return None
+        return board_read(args.out)[0]
+
+
+def _auto_move(binding,rows,row,*,uid_hash=None,local=False):
+    """Validate an uncommitted proposal against the *current* complete ledger."""
+    check=_board_check
+    table=binding['表标识']
+    state=_board_state(rows,table)
+    who=row['操作端']
+    _auto_subject(row,who)
+    if local:
+        check(who==binding['成员名']==state['负责人'] and binding['角色']=='负责人'
+              and row['类型']!='成员','本地采集必须使用已初始化的负责人原身份')
+    else:
+        check(who!=state['负责人'],'负责人不可经成员通道代写')
+    now=_board_time()
+    at=_board_deadline(row['时间'])
+    check((at-now).total_seconds()<=30,'提议时间晚于当前时间')
+    operation=row['动作']
+    if row['类型']=='成员':
+        info=json.loads(row['数据'])
+        check((binding['角色']!='负责人' or uid_hash!=binding['用户摘要']) and
+              not any(json.loads(r['数据']).get('用户摘要')==uid_hash for r in rows if r['类型']=='成员'),
+              '账号已作为负责人或成员登记，禁止重复登记')
+        check(set(info)=={'节点','用户摘要'} and info['用户摘要']==uid_hash and
+              auto_member(table,uid_hash)==who and row['状态']=='待分配' and
+              row==_board_event(类型='成员',动作='登记',状态='待分配',操作端=who,数据=info,时间=row['时间']),
+              '申请登记的成员与上传者不一致')
+    else:
+        registrations=[json.loads(x['数据']) for x in rows if x['类型']=='成员' and x['操作端']==who]
+        check(local or len(registrations)==1 and registrations[0].get('用户摘要')==uid_hash
+              and registrations[0]['节点']==state['人员'].get(who),'无法核实上传者与登记成员的对应关系')
+        job=state['现状'].get(row['任务号'])
+        check(job and job['执行端']==who,'非本人的任务')
+        if operation=='领取':
+            check(not any(t['执行端']==who and t['状态']=='执行中' for t in state['现状'].values()),
+                  '本人已有进行中的任务')
+        else:
+            _board_current(state,state['人员'][who],job['任务号'],job['记录号'])
+        if row['类型']=='任务':
+            check(row['上一记录']==job['记录号'],'任务已变化，禁止从旧记录继续')
+            changed={'上一记录','记录号','动作','操作端','状态','期限','时间'}
+            if operation in ('提交','受阻'):changed.update(('结果','证据'))
+            check(all(row[k]==job[k] for k in BOARD_FIELDS if k not in changed),'请求修改了未获授权的字段')
+            if operation in ('领取','续期'):
+                check(_board_deadline(row['期限'])>now,'领取或续期请求已过期')
+                if operation=='续期':
+                    check(_board_deadline(row['期限'])>_board_deadline(job['期限']),'续期未延长有效期')
+            else:check(not row['期限'],'提交不允许保留领取期限')
+        else:
+            info=json.loads(row['数据'])
+            check(set(info)=={'领取记录','文件'} and info['领取记录']==job['记录号']
+                  and row['轮次']==job['轮次'],'原件或线索来自旧轮次')
+            doc=info['文件']
+            check(set(doc)<=set('标题 发文地区 制发机关 本件文号 原文链接 附件标识 文件标识 远端路径 大小 摘要值 已核 ETag 源摘要 定位'.split())
+                  and row['证据']==doc['原文链接'] and row['任务内容']==doc['标题'],'资料字段或公开出处不符')
+            if row['类型']=='原件':
+                current=state['索引头'].get(policy_key(doc))
+                check((current['记录号'] if current else '')==row['上一记录'],'原件已有后续登记')
+                check(not current or json.loads(current['数据'])['文件']['摘要值']!=doc.get('摘要值'),
+                      '同版原件已在总表登记')
+                check(row['状态']=='已回读' and not any(k in doc['远端路径'] for k in ('\\','/协作收件/')),
+                      '请核实原件路径和回执')
+            else:
+                check(row['状态']=='待核' and
+                      set(doc)<=set('标题 发文地区 制发机关 本件文号 原文链接 附件标识'.split()) and
+                      not any(r['结果']==row['结果'] for r in state['线索']),'线索应精简、去重，不得视为已核原件')
+    _board_state(rows+[row],table)
+
+
+def _auto_incoming(a,binding,rows):
+    check=_board_check
+    check(a.packet is not None and a.delta is None,'须指定一份投递请求')
+    p=_guard_path(a.packet)
+    check(p.stat().st_size<=256*1024,'投递文件过大')
+    obj=read(p)
+    row=_board_row(obj['行'],set())
+    check(_auto_packet(binding,row)==obj and p.name==_auto_name(row),'不是本表的原始投递文件')
+    if a.action!='prepare':return row
+    if row['操作端']==binding['负责人']:
+        from contextlib import closing
+        root,_=_collab_home()
+        check(not a.origin and p==root/_auto_name(row),'负责人仅能就地核对本机生成的采集请求')
+        with closing(_auto_journal(root,binding)) as con, con:
+            check(row in _auto_pending(con,_auto_scope(binding)),'无对应本机采集请求')
+        if row not in rows:_auto_move(binding,rows,row,local=True)
+        return row
+    check(present(binding.get('收件目录标识')) and a.origin is not None,'未开启多人协作或缺团队回读的文件来源')
+    origin=read(_guard_path(a.origin))
+    check(origin.get('父目录标识')==binding['收件目录标识'] and origin.get('空间标识')==binding['空间标识']
+          and origin.get('文件名')==p.name and present(origin.get('文件标识')) and origin.get('原上传人已核') is True
+          and present(origin.get('上传人UID')) and origin.get('摘要值')==hashlib.sha256(p.read_bytes()).hexdigest()
+          and origin.get('唯一') is True and origin.get('未被他人修改') is True,
+          '无法确认投递目录、原上传人、唯一性或远端摘要')
+    check(-30<=(_board_time()-_board_deadline(origin['读取时间'].replace('Z','+00:00'))).total_seconds()<=180,'请重读投递来源')
+    who=_fp(origin['上传人UID'])
+    if row in rows:return row
+    _auto_move(binding,rows,row,uid_hash=who)
+    if row['类型']=='原件':
+        doc=json.loads(row['数据'])['文件']
+        reference=origin.get('远端原件',{})
+        check(all(reference.get(k)==doc[k] for k in ('文件标识','远端路径','大小','摘要值','已核')),
+              '原件必须由负责人端独立读回核符')
+    return row
+
+
+def _auto_coordinator(a,binding,rows):
+    _board_check(binding['角色']=='负责人','仅负责人固定设备可写总表')
+    if a.packet:
+        row=_auto_incoming(a,binding,rows)
+        if a.action=='prepare' and row in rows:
+            return {'状态':'总表已含相同记录，若有在途记录先确认','记录号':row['记录号'],'允许写入':False}
+    else:
+        _board_check(a.delta and a.human,'管理操作需要明确的负责人指令及一行差量')
+        parts=board_read(a.delta)
+        _board_check(len(parts)==1 and parts[0]['操作端']==binding['负责人'] and
+                     ((parts[0]['类型']=='任务' and parts[0]['动作'] in ('发布','通过','退回','改派')) or
+                      (parts[0]['类型']=='草稿' and parts[0]['动作']=='提议')),'仅接受一条负责人管理操作')
+        row=parts[0]
+    return auto_write(a,binding,rows,[row])
+
+
+def _auto_journal(root,binding):
+    """Private cross-process outbox. The remote task state always comes from the CSV."""
+    import sqlite3
+    db=root/'automation.sqlite3'
+    for suffix in ('','-wal','-shm','-journal'):_guard_path(Path(str(db)+suffix))
+    con=sqlite3.connect(db,timeout=10)
+    try:
+        con.execute('PRAGMA trusted_schema=OFF')
+        con.execute('BEGIN IMMEDIATE')
+        con.execute('CREATE TABLE IF NOT EXISTS outbox(scope TEXT, rid TEXT, rowdata TEXT, PRIMARY KEY(scope,rid)) WITHOUT ROWID')
+        con.execute('CREATE TABLE IF NOT EXISTS runs(scope TEXT PRIMARY KEY, lease TEXT, until_at INTEGER)')
+        con.execute('CREATE TABLE IF NOT EXISTS retired(scope TEXT, rid TEXT, rowdata TEXT, PRIMARY KEY(scope,rid)) WITHOUT ROWID')
+        return con
+    except Exception:
+        con.close()
+        raise
+
+
+def _auto_scope(binding):
+    return _fp([binding[k] for k in ('表标识','子表标识','初始化记录','节点','用户摘要')])
+
+
+def _auto_pending(con,scope):
+    return [json.loads(x[0]) for x in con.execute('SELECT rowdata FROM outbox WHERE scope=? ORDER BY rid',(scope,))]
+
+
+def _auto_export(root,binding,row):
+    p=_guard_path(root/_auto_name(row))
+    obj=_auto_packet(binding,row)
+    if not p.exists():write(p,obj)
+    if read(p)!=obj:raise ValueError('本机待投递内容已被更改')
+    return {'动作':row['动作'],'类型':row['类型'],'记录号':row['记录号'],'文件':str(p),
+            '摘要值':hashlib.sha256(p.read_bytes()).hexdigest()}
+
+
+def _auto_work(a,binding,rows,state,root,con):
+    import secrets
+    scope=_auto_scope(binding)
+    table=binding['表标识']
+    now=_board_time()
+    epoch=int(now.timestamp())
+    active=con.execute('SELECT lease,until_at FROM runs WHERE scope=?',(scope,)).fetchone()
+    safe=bool(a.run and active and active[0]==a.run and active[1]>epoch)
+    if a.action=='finish':
+        _board_check(safe,'本轮已失效，不能结束其他轮次')
+        con.execute('DELETE FROM runs WHERE scope=?',(scope,))
+        return {'状态':'已结束本机本轮','总表已更改':False}
+    if a.action=='heartbeat':
+        _board_check(safe,'本机执行窗口已过期')
+        con.execute('UPDATE runs SET until_at=? WHERE scope=?',(epoch+1500,scope))
+        return {'状态':'本机已续期','截止秒':epoch+1500}
+    if a.action=='tick' and active and active[1]>epoch:
+        return {'状态':'本机已有巡查在执行','允许开工':False}
+    if a.action in ('queue','resume'):_board_check(safe,'仅本机有效执行轮可提交')
+    if a.action=='tick':
+        run=secrets.token_hex(16)
+        con.execute('INSERT OR REPLACE INTO runs VALUES (?,?,?)',(scope,run,epoch+1500))
+    else:run=a.run
+    summary={'运行号':run,'角色':binding['角色'],'成员名':binding['成员名'],'允许开工':False}
+    view=_board_scope(state,binding['节点'])
+    local=binding['角色']=='负责人'
+    if local:
+        writing=writer_pending(binding)
+        summary.update(在途记录号=writing,待评判数=len(view['待本人评判']),到期任务=view['到期待确认'],
+                       禁止自动评判=True,核对收件=bool(binding['收件目录标识']),本机直接回写=True)
+        if writing:
+            return {**summary,'状态':'先核实在途写入，禁止再次发起'}
+    summary['失效待核']=[]
+    pending=[];seen={r['记录号']:r for r in rows}
+    for event in _auto_pending(con,scope):
+        key=event['记录号']
+        if key in seen:
+            _board_check(seen[key]==event,'回读内容冲突')
+            con.execute('DELETE FROM outbox WHERE scope=? AND rid=?',(scope,key))
+            continue
+        job=state['现状'].get(event['任务号'])
+        expired=(event['期限'] and _board_deadline(event['期限'])<=now)
+        stale=(job and ((event['类型']=='任务' and event['上一记录']!=job['记录号']) or
+                        (event['类型'] in ('原件','线索') and json.loads(event['数据'])['领取记录']!=job['记录号']) or
+                        (job['状态']=='执行中' and _board_deadline(job['期限'])<=now)))
+        if event['类型']=='线索':
+            stale=stale or any(x['结果']==event['结果'] for x in state['线索'])
+        if event['类型']=='原件':
+            latest=state['索引头'].get(event['结果'])
+            stale=stale or bool(latest and latest['记录号']!=event['上一记录'])
+        if expired or stale:
+            con.execute('INSERT OR IGNORE INTO retired SELECT * FROM outbox WHERE scope=? AND rid=?',(scope,key))
+            con.execute('DELETE FROM outbox WHERE scope=? AND rid=?',(scope,key))
+            summary['失效待核'].append(key)
+            continue
+        _auto_move(binding,rows,event,uid_hash=binding['用户摘要'],local=local)
+        pending.append(event)
+    def emit(row=None,reason='等待总表确认'):
+        if row:
+            _auto_move(binding,rows,row,uid_hash=binding['用户摘要'],local=local)
+            con.execute('INSERT INTO outbox VALUES(?,?,?)',(scope,row['记录号'],json.dumps(row,ensure_ascii=False)))
+            pending.append(row)
+        return {**summary,'状态':reason,'待投递或核对':[_auto_export(root,binding,r) for r in pending],
+                '新生成':row['记录号'] if row else None,'收件目录标识':binding['收件目录标识']}
+    if a.action in ('tick','resume'):
+        if pending:
+            return emit()
+        if not view['本机']:return emit(_auto_join(binding),'等待登记')
+        if any(r['任务号'] in view['到期待确认'] and r['执行端']==view['本机'] for r in view['最新任务']):
+            return {**summary,'状态':'到期待负责人确认'}
+        jobs=view['本人执行中']
+        if not jobs:
+            if not view['可领取']:return {**summary,'状态':'无分配，结束本轮'}
+            return emit(_auto_make(a,binding,view['可领取'][0],'claim'),'等待领取确认')
+        job=jobs[0]
+        if (_board_deadline(job['期限'])-now).total_seconds()<=3900:
+            return emit(_auto_make(a,binding,job,'renew'),'等待续期确认')
+        return {**summary,'状态':'续做本人任务','允许开工':True,'任务':job,
+                '待核线索':[x for x in view['待查线索'] if x['地区']==job['地区']]}
+    _board_check(a.action=='queue' and a.event in ('index','hint','submit','block','renew'),'未知成员操作')
+    job=_board_current(state,binding['节点'],a.task,a.head)
+    if pending and (a.event not in ('index','hint') or any(r['类型']=='任务' for r in pending)):
+        return emit()
+    proposal=_auto_make(a,binding,job,a.event)
+    if proposal is None:return emit(reason='总表已有该项')
+    if any(r['类型']==proposal['类型'] and r['结果']==proposal['结果'] for r in pending):
+        return emit()
+    return emit(proposal,'等待差量确认')
+
+
+def auto_run(a):
+    import sqlite3
+    from contextlib import closing
+    if a.action in ('bind','plan','scheduled'):return auto_binding(a)
+    binding=auto_verified(a)
+    root,node=_collab_home()
+    _board_check(binding['节点']==node,'当前设备与已绑定设备不符')
+    rows=board_read(a.sheet)
+    _board_check(hashlib.sha256(a.sheet.read_bytes()).hexdigest()==read(a.facts)['总表摘要'],'总表快照已被替换')
+    state=_board_state(rows,binding['表标识'])
+    _board_remember(binding['表标识'],rows)
+    try:
+        if a.action in ('prepare','confirm','resolve'):
+            return _auto_coordinator(a,binding,rows)
+        with closing(_auto_journal(root,binding)) as con, con:
+            return _auto_work(a,binding,rows,state,root,con)
+    except sqlite3.Error as exc:
+        raise ValueError('巡查状态被占用或不完整，请保留待办') from exc
+
+
+def auto_parser(sub):
+    p=sub.add_parser('auto')
+    p.add_argument('action',choices='bind plan scheduled tick resume finish heartbeat queue prepare confirm resolve'.split())
+    for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
+    for key in ('schedule','window','packet','origin','delta','data'):p.add_argument('--'+key,type=Path)
+    for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence'):
+        p.add_argument('--'+key)
+    p.add_argument('--event',choices=('index','hint','submit','block','renew'))
+    for key in ('stopped','human'):p.add_argument('--'+key,action='store_true')
+
+
+
 def main():
     par=argparse.ArgumentParser(description=__doc__)
     sub=par.add_subparsers(dest='cmd',required=True)
@@ -2302,6 +2910,7 @@ def main():
         else:
             q.add_argument('--limit',type=int,default=8);q.add_argument('--record')
     board_parser(sub)
+    auto_parser(sub)
     sub.add_parser('fields')
     a=par.parse_args()
     code=0
@@ -2311,6 +2920,7 @@ def main():
         elif a.cmd=='replay':info=replay(a)
         elif a.cmd=='fork':info=fork_batch(a.folder,a.out)
         elif a.cmd=='board':info=board_run(a)
+        elif a.cmd=='auto':info=auto_run(a)
         elif a.cmd=='legacy':info={**legacy_review(a.folder),'关联疑点':legacy_links(a.folder)}
         elif a.cmd=='hash':info=[file_facts(a.folder,p) for p in a.relative]
         else:
