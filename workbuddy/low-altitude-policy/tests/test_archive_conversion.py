@@ -236,7 +236,7 @@ class BoundArchive(unittest.TestCase):
         (logs/'export.txt').write_bytes(raw)
         receipt=b'{"id":"web-001"}'
         (logs/'receipt.json').write_bytes(receipt)
-        web=dict(文件标识='web-001',节点类型='网页',远端路径=html['远端路径'][:-4],
+        web=dict(文件标识='web-001',节点类型='网页',远端路径=c.binding['目标']+'/'+html['旧相对目录']+'/'+html['文件名'][:-4],
                  摘要值=sha(raw),大小=len(raw),已核=True,回读路径='logs/export.txt')
         listing=[web]
         def call(action,*options,reject=False):

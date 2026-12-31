@@ -826,14 +826,14 @@ def fork_batch(folder,out):
 
 
 # 只建立本机候选清单。实际上传需在客户端核对目标空间与回执。
-def _team_route(v):
+def _team_route(v,*,legacy=False):
     level = v.get('发文层级')
     areas = str(v.get('发文地区') or '').split('/')
     if not all(re.fullmatch(r'[\u3400-\u9fffA-Za-z0-9·（）-]{1,32}', p) and
                re.search(r'[\u3400-\u9fff]',p) and present(p) for p in areas):
         raise ValueError('缺少合规发文地区')
     if level == '国家级' and areas == ['国家']:
-        return '国家级'
+        return '国家级' if legacy else '国家'
     direct = areas[0] in ('北京市','天津市','上海市','重庆市')
     if not direct and not areas[0].endswith(('省','自治区','特别行政区')):
         raise ValueError('发文地区须从省级全称开始')
@@ -845,7 +845,23 @@ def _team_route(v):
             (level == '市级' and not areas[-1].endswith(('市','州','地区','盟'))) or
             (level == '县级' and not areas[-1].endswith(('区','县','旗','市')))):
         raise ValueError('发文层级与发文地区不匹配')
-    return '/'.join([level]+areas)
+    return '/'.join(([level] if legacy else ['国家'])+areas)
+
+
+def _archive_target(path,area=None):
+    # Map only a complete legacy path. Never replace a matching word inside a title or a filename.
+    parts=path.split('/') if isinstance(path,str) else []
+    if (len(parts)<7 or parts[:2]!=['资料库','团队资料'] or '\\' in path
+            or any(x in ('','.','..') or x.strip()!=x for x in parts)):return ''
+    level=parts[4]
+    old='/'.join(parts[4:-2])
+    region='/'.join(parts[5:-2]) or '国家'
+    obj={'发文地区':region,'发文层级':level}
+    try:
+        if old!=_team_route(obj,legacy=True):return ''
+        if area is not None and _team_route({**obj,'发文地区':area},legacy=True)!=old:return ''
+        return '/'.join([*parts[:4],_team_route(obj),*parts[-2:]])
+    except ValueError:return ''
 
 
 def _team_label(text):
@@ -929,23 +945,24 @@ def team_candidates(folder, data):
                 if attachment:
                     if vid not in parents or r.get('状态')!='已核':
                         raise ValueError('缺少合格主件或附件未核')
-                    dest = parents[vid]
+                    dest,legacy = parents[vid]
                     name = '附件_'+_team_label(r.get('名称'))
                 else:
                     if r.get('正文')!='完整' or not present(r.get('制发机关')):
                         raise ValueError('正文不完整或缺制发机关')
                     label = _team_label(r.get('标题'))
                     dest = _team_route(r)+'/'+label
+                    legacy = _team_route(r,legacy=True)+'/'+label
                     name = '正文_'+label
                 facts, url, ext = _team_file(folder, r, attachment)
                 sha = facts['摘要值']
                 if not attachment:
-                    parents[vid] = dest
+                    parents[vid] = (dest,legacy)
                 if sha in seen:
                     skipped.append({**ids,'原因':'相同原件复用','摘要值':sha})
                     continue
                 seen.add(sha)
-                items.append({**ids,**facts,'相对目录':dest,'文件名':name+'_'+sha[:24]+ext,'原文链接':url})
+                items.append({**ids,**facts,'相对目录':dest,'旧相对目录':legacy,'文件名':name+'_'+sha[:24]+ext,'原文链接':url})
             except (ValueError,OSError,zipfile.BadZipFile,NotImplementedError) as exc:
                 skipped.append({**ids,'原因':str(exc) if isinstance(exc,ValueError) else '文件读取或容器检查失败'})
     return items, skipped
@@ -1008,6 +1025,13 @@ def _readback_archive(folder,path,rel,size,sha):
             '封装摘要':sha,'封装大小':size}
 
 
+def _archive_paths(target,obj):
+    """Both layouts are readable. Only the first is a target for new uploads."""
+    def path(directory):
+        return '/'.join((target,directory,obj['文件名']))
+    return path(obj['相对目录']),path(obj.get('旧相对目录',obj['相对目录']))
+
+
 def _check_archive_doc(doc):
     path=doc['远端路径']
     if not path.endswith(_WEB_SUFFIX):
@@ -1022,9 +1046,11 @@ def _check_archive_doc(doc):
         raise ValueError('网页封装路径或双摘要不完整')
     if '网页派生' in doc:
         web=doc['网页派生']
+        allowed=(rawpath,rawpath.rsplit('.',1)[0])
         if not (isinstance(web,dict) and set(web)=={'文件标识','远端路径','大小','摘要值','凭据摘要'}
                 and present(web['文件标识']) and web['文件标识']!=doc['文件标识']
-                and web['远端路径'] in (rawpath,rawpath.rsplit('.',1)[0])
+                and present(web['远端路径']) and (web['远端路径'] in allowed
+                    or _archive_target(web['远端路径'],doc.get('发文地区')) in allowed)
                 and count(web['大小']) and web['大小']>0 and web['摘要值'] not in (doc['摘要值'],doc['封装摘要'])
                 and web['凭据摘要'] not in (web['摘要值'],doc['摘要值'],doc['封装摘要'])
                 and all(re.fullmatch('[a-f0-9]{64}',str(web[k])) for k in ('摘要值','凭据摘要'))):
@@ -1079,14 +1105,18 @@ def team_run(a,plan,rows):
         obj=index.get(key)
         if not obj or not present(r.get('文件标识')) or r.get('状态') not in ('已上传','已复用') or r.get('节点类型')=='网页':
             raise ValueError('回执缺少有效原件或文件标识')
-        path=obj['远端路径']
-        if '封装摘要' in obj and r.get('远端路径')==path:
+        path=r.get('远端路径')
+        if not present(path):raise ValueError('回执缺少远端路径')
+        if path.endswith(_WEB_SUFFIX) and obj['文件名'].endswith(('.html','.htm')):
+            obj,_=_archive_html(folder,obj)
+        routes=_archive_paths(config['目标'],obj)
+        if '封装摘要' in obj and path in routes:
             actual=_readback_archive(folder,path,r.get('回读路径'),r.get('远端大小'),r.get('远端摘要'))
             if not all(obj[k]==v for k,v in actual.items()):raise ValueError('封装内容与本地原件不一致')
             r.update(actual)
             return key
-        if '封装摘要' in obj:path=path[:-4]
-        if (path!=r.get('远端路径') or r.get('远端摘要')!=key
+        if '封装摘要' in obj:routes=tuple(p[:-4] for p in routes)
+        if (path not in routes or r.get('远端摘要')!=key
             or not count(r.get('远端大小')) or obj['大小']!=r['远端大小']):
             raise ValueError('回执不完整或远端路径、文件大小、回读摘要不符')
         return key
@@ -1879,10 +1909,147 @@ def _guide_scan(a):
     return result
 
 
+def _physical_refs(doc):
+    yield doc
+    if '网页派生' in doc:yield doc['网页派生']
+
+
+def _move_options(docs):
+    """Use the old issuing jurisdiction, never an area inferred from the document title."""
+    paths={};moves={};identities={};destinations={}
+    for doc in docs:
+        for obj in _physical_refs(doc):
+            uid=obj['文件标识'];old=obj['远端路径']
+            sha=obj.get('封装摘要',obj['摘要值']);size=obj.get('封装大小',obj['大小'])
+            identity=(old,sha,size,obj is doc)
+            _board_check(identities.setdefault(uid,identity)==identity and paths.setdefault(old.casefold(),uid)==uid,
+                         '同一文件标识或路径存在多种对应关系，暂停迁移')
+            dest=_archive_target(old,doc['发文地区'])
+            if _archive_target(old) and not dest:raise ValueError('旧目录与登记发文地区不一致')
+            if not dest:continue
+            _board_check(destinations.setdefault(dest.casefold(),uid)==uid,'多个旧件将落入同一路径，暂停迁移')
+            moves[uid]=dict(文件标识=uid,原路径=old,新路径=dest,摘要值=sha,大小=size)
+    _board_check(not (destinations.keys() & paths.keys()),'迁移目标已有文件，禁止覆盖')
+    return moves
+
+
+def _move_event(boss,head,items,stamp,before,after):
+    _board_deadline(stamp)
+    _board_check(before!=after and all(re.fullmatch('[a-f0-9]{64}',s) for s in (before,after)),
+                 '须保留新旧目录的不同凭据')
+    return _board_event(类型='迁移',动作='迁移',操作端=boss,上一记录=head,时间=stamp,
+                        任务内容='归档路径调整 '+str(len(items))+' 件',
+                        数据={'原清单摘要':before,'新清单摘要':after,'明细':items})
+
+
+def _move_group(moves,uids):
+    _board_check(0<len(uids)<=20 and len(set(uids))==len(uids) and set(uids)<=moves.keys(),'只允许迁移已登记的单个政策文件夹，单批最多 20 件')
+    items=[moves[k] for k in sorted(uids)]
+    prefix=items[0]['原路径'].rsplit('/',1)[0]+'/'
+    _board_check({k for k,v in moves.items() if v['原路径'].startswith(prefix)}==set(uids),
+                 '同一政策目录应整体核对，不能混入其他目录或遗漏主件、附件及网页')
+    return items
+
+
+def _move_ledger(rows,boss,versions):
+    # Project relocations over all historical versions. Raw index events retain their IDs and bytes.
+    head='';moved={};prior=[]
+    if not any(r['类型']=='迁移' for r in rows):return head
+    for row in rows:
+        if row['类型']=='原件':
+            doc=json.loads(row['数据'])['文件']
+            for obj in _physical_refs(doc):
+                uid=obj['文件标识']
+                if uid in moved:
+                    entry=moved[uid]
+                    _board_check(obj['远端路径']==entry['新路径'] and obj.get('封装摘要',obj['摘要值'])==entry['摘要值']
+                                 and obj.get('封装大小',obj['大小'])==entry['大小'],'已迁移文件不允许沿用旧回执')
+            prior.append(doc)
+        if row['类型']!='迁移':continue
+        meta=json.loads(row['数据'])
+        items=_move_group(_move_options(prior),[x['文件标识'] for x in meta['明细']])
+        _board_check(row==_move_event(boss,head,items,row['时间'],meta['原清单摘要'],meta['新清单摘要']),
+                     '迁移记录越权、断链或与已登记原件不一致')
+        head=row['记录号']
+        moved.update({x['文件标识']:x for x in items})
+        for doc in prior:
+            for obj in _physical_refs(doc):
+                if obj['文件标识'] in moved:obj['远端路径']=moved[obj['文件标识']]['新路径']
+            _check_archive_doc(doc)
+    for doc in versions:
+        for obj in _physical_refs(doc):
+            if obj['文件标识'] in moved:obj['远端路径']=moved[obj['文件标识']]['新路径']
+    return head
+
+
+def _move_snapshot(path,a,state,*,historical=False):
+    check=_board_check
+    check(path and path.parent.name=='logs' and path.suffix.lower()=='.json','请使用本机 logs 下的真实目录回读 JSON')
+    path=_guard_path(path.absolute())
+    folder=path.parent.parent
+    proof=_readback_log(folder,'logs/'+path.name)
+    snap=read(path)
+    check(snap.get('完整') is True and snap.get('表标识')==a.table_id and snap.get('总表摘要')==hashlib.sha256(a.sheet.read_bytes()).hexdigest()
+          and not any(k in snap for k in ('索引','分工','索引完整','分工表数')),'目录与当前总表不匹配')
+    files,_,_,_,unlisted,sha=_team_readback(folder,proof['路径'],state['配置'],{**snap,'索引':state['索引']},
+                                            historical=historical)
+    check(sha==proof['摘要值'],'回读期间目录清单发生变化')
+    for doc in state['索引']:
+        if '网页派生' in doc:
+            web=doc['网页派生'];uid=web['文件标识']
+            check(_web_matches(files.get(uid,{}),web),'网页派生节点缺失或内容变化')
+            if uid in unlisted:unlisted.remove(uid)
+    check(not unlisted,'存在未登记实物，先按原路径核销并登记，禁止迁移')
+    return snap,sha
+
+
+def _relocate(a,state,*,stamp=None):
+    check=_board_check
+    if not a.old_snapshot:
+        check(not stamp and not a.out,'生成差量必须同时提供迁移前后快照')
+        _move_snapshot(a.snapshot,a,state)
+        moves=list(_move_options(state['索引']).values())
+        counts=Counter(m['原路径'].rsplit('/',1)[0] for m in moves)
+        for directory,n in counts.items():
+            check(n<=20,'有政策目录超过 20 件，暂停自动迁移')
+            group=[m for m in moves if m['原路径'].rsplit('/',1)[0]==directory]
+            _board_row(_move_event(state['负责人'],state['迁移头'],group,_board_time().isoformat(),'a'*64,'b'*64),set())
+        return {'可迁移':moves,'政策目录数':len(counts),'已移动':False,'总表已更改':False}
+    check(a.snapshot and a.old_snapshot.resolve()!=a.snapshot.resolve(),'请使用两个不同的目录回读文件')
+    old,before=_move_snapshot(a.old_snapshot,a,state,historical=True)
+    new=read(_guard_path(a.snapshot))
+    check(isinstance(new.get('远端文件'),list),'新目录清单应为数组')
+    start,end=[_board_deadline(x['读取时间'].replace('Z','+00:00')) for x in (old,new)]
+    check(start<=end,'回读时间顺序错误')
+    left={x['文件标识']:x for x in old['远端文件']}
+    right={x['文件标识']:x for x in new['远端文件']}
+    check(left.keys()==right.keys() and len(right)==len(new['远端文件']),'迁移中出现新增、消失或重复的节点')
+    changed=[]
+    for uid,x in left.items():
+        y=right[uid]
+        check(all(x.get(k)==y.get(k) for k in ('节点类型','大小','摘要值')),'节点类型、大小或实物摘要发生变化')
+        if x['远端路径']==y['远端路径']:continue
+        if x.get('节点类型')=='网页' or x['远端路径'].endswith(_WEB_SUFFIX):
+            check((a.old_snapshot.parent.parent/x['回读路径']).resolve()!=
+                  (a.snapshot.parent.parent/y['回读路径']).resolve(),'请分别保留迁移前后两份独立回读文件')
+        changed.append(uid)
+    items=_move_group(_move_options(state['索引']),changed)
+    import copy
+    preview=copy.deepcopy(state['索引'])
+    for doc in preview:
+        for obj in _physical_refs(doc):obj['远端路径']=right[obj['文件标识']]['远端路径']
+        _check_archive_doc(doc)
+    check(all(right[x['文件标识']]['远端路径']==x['新路径'] for x in items),'只能调整行政目录，不可更改原文件名或所属地区')
+    actual,after=_move_snapshot(a.snapshot,a,{**state,'索引':preview})
+    check(actual==new,'新目录在验证中发生变化')
+    return _move_event(state['负责人'],state['迁移头'],items,stamp or _board_time().isoformat(),before,after)
+
+
+
 def _board_state(rows,table):
     check=_board_check
     for row in rows:
-        check(row['类型'] in ('草稿','配置','成员','任务','原件','线索','异常','导航'),'总表记录类型未知')
+        check(row['类型'] in ('草稿','配置','成员','任务','原件','线索','异常','导航','迁移'),'总表记录类型未知')
         check(row==_board_event(**{**row,'记录号':''}),'记录被改写，请从变更历史复核 '+row['记录号'])
     drafts=_board_jobs([r for r in rows if r['类型']=='草稿'])
     headers=[r for r in rows if r['类型']=='配置']
@@ -1991,7 +2158,7 @@ def _board_state(rows,table):
             doc=json.loads(row['数据'])['文件']
             versions.append({**doc,'历史':n<len(entries)-1})
         catalog[row['结果']]=row
-    return dict(配置=setup,负责人=boss,人员=people,现状=live,索引=versions,索引头=catalog,
+    return dict(配置=setup,负责人=boss,人员=people,现状=live,索引=versions,索引头=catalog,迁移头=_move_ledger(rows,boss,versions),
                 待发={k:v for k,v in drafts.items() if k not in live},线索=hints,异常明细=_issue_ledger(rows,people,by_event),**_guide_ledger(rows,boss))
 
 
@@ -2130,6 +2297,15 @@ def board_run(a):
         _board_remember(table,rows)
         view=_board_scope(state,node)
         name=view['本机']
+        if act=='relocate':
+            check(name==state['负责人'],'仅限原负责人核对归档迁移')
+            check(not writer_pending({'角色':'负责人','节点':node,'表标识':table}),'仍有在途写入，先核实结果')
+            if not a.old_snapshot:return _relocate(a,state)
+            check(a.human and a.stopped and a.out,'请负责人确认暂停采集、无未决传输并指定新差量')
+            event=_relocate(a,state)
+            _board_state(rows+[event],table)
+            board_write(a.out,[event])
+            return {'状态':'仅生成迁移差量，需负责人写入回读','记录号':event['记录号'],'总表已更改':False}
         if act=='issues':
             check(name==state['负责人'],'仅负责人设备可导出汇总')
             return _issue_report(state,a.task,a.out)
@@ -2269,13 +2445,13 @@ def board_run(a):
 
 def board_parser(sub):
     p=sub.add_parser('board')
-    p.add_argument('action',choices='init join show issues dispatch followup request publish claim renew submit block accept return reassign hint index verify'.split())
+    p.add_argument('action',choices='init join show issues relocate dispatch followup request publish claim renew submit block accept return reassign hint index verify'.split())
     p.add_argument('--table-id',required=True)
     p.add_argument('--capacity',type=int,default=1)
     p.add_argument('--timeout-minutes',type=int,default=120)
     p.add_argument('--assignee')
     p.add_argument('--report',type=Path)
-    for k in ('sheet','out','data','delta'):p.add_argument('--'+k,type=Path)
+    for k in ('sheet','out','data','delta','snapshot','old-snapshot'):p.add_argument('--'+k,type=Path)
     for k in ('target','space-id','folder-id','name','task','to','text','area','head','result','evidence','comment'):
         p.add_argument('--'+k)
     p.add_argument('--priority',choices=('P0','P1','P2'),default='P1')
@@ -2322,7 +2498,7 @@ def _board_route(a,folder,config,node):
         raise ValueError('禁止另行导入分工或索引，仅使用指定网盘总表')
     if task['地区']=='统筹':raise ValueError('统筹审校只读，转交分区执行')
     # The only authority for assignments and object versions is the checked CSV.
-    return task['地区'],{**raw,'索引':state['索引']}
+    return task['地区'],{**raw,'索引':state['索引'],'迁移头':state['迁移头']}
 
 
 def _held_visits(folder,job,visits):
@@ -2610,14 +2786,14 @@ def _collab_home():
     return root,node
 
 
-def _team_readback(folder,rel,config,snap):
+def _team_readback(folder,rel,config,snap,*,historical=False):
     proof=file_facts(folder,rel)
 
     if (any(snap.get(k)!=config[k] for k in ('目标','空间标识','根目录标识'))
             or snap.get('目录完整') is not True):
         raise ValueError('团队目录、索引或唯一分工未确认，不能按空库处理')
     stamp=datetime.fromisoformat(snap['读取时间'].replace('Z','+00:00'))
-    if not stamp.tzinfo or not -30<=(datetime.now(timezone.utc)-stamp).total_seconds()<=180:
+    if not stamp.tzinfo or not -30<=(datetime.now(timezone.utc)-stamp).total_seconds()<=(float('inf') if historical else 180):
         raise ValueError('请重新读取团队资料并保留带时区的本轮时间')
     files={};by_sha={};paths=set();index={};covered=set()
     for f in snap['远端文件']:
@@ -2712,8 +2888,10 @@ def _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths):
         raise ValueError('转换回执须本轮重新核实')
     item=files.get(info['文件标识'],{})
     path=old['远端路径']
+    aliases={alias.casefold() for p in (old['旧归档路径'],old['新归档路径']) for alias in (p,p.rsplit('.',1)[0])}
     if (not _web_matches(item,info) or item['摘要值']==key
             or item['远端路径'] not in (path,path.rsplit('.',1)[0])
+            or (paths & aliases)!={item['远端路径'].casefold()}
             or any(info.get(k) is not True for k in ('上传者已核','原传输已结束','自动转换已核'))
             or any(info.get(k)!=v for k,v in {'表标识':a.table_id,'任务号':a.task,'原运行号':a.run,
                      '原路径':path,'原摘要':key,'原大小':old['原大小']}.items())):
@@ -2793,8 +2971,7 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
             con.execute('PRAGMA trusted_schema=OFF')
             con.execute('PRAGMA query_only=ON')
             query="SELECT item,owner,ticket,phase FROM leases WHERE team=? AND kind='上传' AND phase IN ('sending','done')"
-            leases={key:(owner,ticket,phase) for key,owner,ticket,phase in con.execute(query,(team,))
-                    if phase=='sending' or not any(f['文件标识'] not in base['未入索引'] for f in by_sha.get(key,[]))}
+            leases={key:(owner,ticket,phase) for key,owner,ticket,phase in con.execute(query,(team,))}
     except sqlite3.Error as exc:
         raise ValueError('上传租约无法读取，保留断点并暂停核对') from exc
     if not leases:return []
@@ -2805,12 +2982,13 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
         if key not in leases or not any(v.get('版本号')==obj['版本号'] and v.get('发文地区')==base['本机归档地区']
                                         for v in rows['文件版本']):continue
         owner,secret,phase=leases[key]
-        path=base['目标']+'/'+obj['相对目录']+'/'+obj['文件名']
+        current,previous=_archive_paths(base['目标'],obj)
         remote=by_sha.get(key,[])
         isolated=key in base['已隔离网页']
         if isolated and any(f.get('封装摘要') and f['文件标识'] not in base['未入索引'] for f in remote):continue
-        matched=next((f for f in remote if f['大小']==obj['大小'] and f['远端路径']==path),None)
-        indexed=bool(matched and matched['文件标识'] not in base['未入索引'])
+        occupied={p for p in (current,previous) if p.casefold() in paths}
+        if phase=='done' and len(occupied)==1 and any(
+            f['文件标识'] not in base['未入索引'] and f['远端路径'] in occupied for f in remote):continue
         # 1.4.1 only kept the last run in 团队查重.json. Migrate before replacing it.
         dst,note=_upload_note(folder,base,team,key,None)
         legacy=not dst.exists()
@@ -2818,20 +2996,31 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
         run=source.get('运行号')
         note['运行号']=run
         valid=all(source.get(k)==note[k] for k in ('格式','范围号','节点','任务号','目标')) if legacy else source==note
+        info={}
         if valid and isinstance(run,str) and re.fullmatch('[0-9a-f]{32}',run) and hashlib.sha256(run.encode()).hexdigest()==owner:
             ticket=_guard_path(root/('ticket-'+_fp([team,'上传',key,run])+'.json'))
             info=read(ticket) if ticket.exists() else {}
             valid=(info.get('范围号')==base['范围号'] and info.get('任务号')==base['任务号']
                    and hashlib.sha256(info.get('凭证','').encode()).hexdigest()==secret)
         else:valid=False
+        # Old private tickets predate route pinning. Never transfer one to a new file.
+        path=info.get('上传原路径',previous)
+        if path not in (current,previous):
+            valid=False
+            path=previous
+        matched=next((f for f in remote if f['大小']==obj['大小'] and f['远端路径']==path
+                      and all(f.get(k)==obj.get(k) for k in _PACK_FIELDS)),None)
+        indexed=bool(matched and matched['文件标识'] not in base['未入索引'])
         if valid and legacy:save_state(dst,note)
         if not valid:status='凭证待核'
+        elif occupied-{path}:status='路径或内容冲突'
         elif isolated:status='网页已隔离待封装登记'
         elif matched:status='可核销' if phase=='sending' else '已核待登记'
         elif remote or path.casefold() in paths:status='路径或内容冲突'
         else:status='传输结果待核'
         out.append({'摘要值':key,'上传键':key,'原摘要':obj['摘要值'],'原大小':obj['大小'],'上传阶段':phase,
                     '原运行号':run if valid else None,'远端路径':path,'状态':status,
+                    '旧归档路径':previous,'新归档路径':current,
                     '已入索引':indexed,'允许上传':False})
     return out
 
@@ -2894,7 +3083,7 @@ def collab_run(a,plan,rows):
                 elif r['发文地区']!=region:
                     item['处置']='转对应地区'
                     requests.append({'政策键':k,**{v:r[v] for v in ('发文地区','制发机关','标题','本件文号','原文链接','附件标识') if v in r}})
-        detail={**base,'运行号':secrets.token_hex(16),'栏目分工':list(areas.values()),'读取时间':snap['读取时间'],
+        detail={**base,'迁移头':snap['迁移头'],'运行号':secrets.token_hex(16),'栏目分工':list(areas.values()),'读取时间':snap['读取时间'],
                 '上传恢复':_upload_resume(folder,root,team,base,rows,by_sha,paths),
                 '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
                 '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
@@ -2919,11 +3108,11 @@ def collab_run(a,plan,rows):
         saved=slot('claim')
         if saved['状态']=='获准':
             info={'格式':'policy-1.2','范围号':scope,'任务号':a.task,'凭证':saved['令牌']}
-            if upload:info['原领取记录']=a.head
+            if upload:info.update(原领取记录=a.head,上传原路径=path)
             save_state(ticket,info)
         return saved
-    def local_token():
-        info=read(ticket)
+    def local_token(info=None):
+        if info is None:info=read(ticket)
         if info['范围号']!=scope or info.get('任务号')!=a.task:raise ValueError('分工或批次已变更，暂停核对')
         if upload:_check_upload_round(a,folder,info)
         return info['凭证']
@@ -2939,10 +3128,18 @@ def collab_run(a,plan,rows):
             annex=next(v for v in rows['附件'] if v.get('附件号')==obj['附件号'])
             identity.update(附件标识=annex.get('附件标识'),附件号=obj['附件号'])
         suffix=obj['相对目录']+'/'+obj['文件名']
-        path=config['目标']+'/'+suffix
+        path,previous=_archive_paths(config['目标'],obj)
+        occupied={p for p in (path,previous) if p.casefold() in paths}
         source=obj['摘要值']
         remote=by_sha.get(source,[])
         packed='封装摘要' in obj
+        if a.action in ('settle','reopen'):
+            info=read(ticket)
+            token=local_token(info)
+            original=info.get('上传原路径',previous)
+            if original not in (path,previous) or occupied-{original}:
+                raise ValueError('原上传路径不符或新旧目录冲突，保留原票据')
+            path=original
         if a.action in ('upload','reopen') and not packed and path.endswith(('.html','.htm')):
             manifest=_guard_path(managed(folder)/'团队归档.json')
             if source in known or getattr(a,'auto_run',None) or (manifest.exists() and read(manifest).get('HTML封装')):
@@ -2951,18 +3148,20 @@ def collab_run(a,plan,rows):
             verified=[f for f in remote if f['大小']==obj['大小'] and f['远端路径']==path
                       and all(f.get(k)==obj.get(k) for k in _PACK_FIELDS)]
             if len(verified)!=1:raise ValueError('远端路径、字节和摘要未核实，保留待核，不要重发')
-            result=slot('settle',local_token())
+            result=slot('settle',token)
             if result['状态']=='已核':
                 extra={'回执':{k:v for k,v in verified[0].items() if k in ('文件标识','远端路径','大小','摘要值','已核',*_PACK_FIELDS)}}
         elif a.action=='reopen':
-            if remote or path.casefold() in paths or not a.no_inflight:
+            if remote or occupied or not a.no_inflight:
                 raise ValueError('须核实远端确实缺失且原传输已结束，禁止盲目重传')
-            result=slot('reopen',local_token(),proof)
+            result=slot('reopen',token,proof)
             extra={'复查凭据':proof}
+        elif len(occupied)>1:
+            raise ValueError('新旧目录均有实物，先核清冲突')
         elif remote:
             return {'状态':'复用','文件标识':[f['文件标识'] for f in remote],'允许上传':False}
         else:
-            if path.casefold() in paths:raise ValueError('同名异件，禁止覆盖')
+            if occupied:raise ValueError('新旧目录存在同名异件，禁止覆盖或新传')
             if packed and source not in known:
                 raw_pending=_upload_resume(folder,root,team,base,rows,by_sha,paths)
                 if any(x['上传键']==source for x in raw_pending):
@@ -3824,10 +4023,18 @@ def _auto_coordinator(a,binding,rows):
         parts=board_read(a.delta)
         _board_check(len(parts)==1 and parts[0]['操作端']==binding['负责人'] and
                      ((parts[0]['类型']=='任务' and parts[0]['动作'] in ('发布','通过','退回','改派')) or
+                      (parts[0]['类型']=='迁移' and parts[0]['动作']=='迁移') or
                       (parts[0]['类型']=='导航' and parts[0]['动作']=='维护') or
                       (parts[0]['类型']=='草稿' and parts[0]['动作']=='提议')),'仅接受一条负责人管理操作')
         row=parts[0]
-        if a.action=='prepare':_dispatch_fresh(rows,row)
+        if a.action=='prepare':
+            _dispatch_fresh(rows,row)
+            if row['类型']=='迁移':
+                _board_check(a.table_id in (None,binding['表标识']),'表标识与绑定不符')
+                a.table_id=binding['表标识']
+                _board_check(a.old_snapshot and a.snapshot and
+                             row==_relocate(a,_board_state(rows,a.table_id),stamp=row['时间']),
+                             '须重验迁移前后实物凭据')
     return auto_write(a,binding,rows,[row])
 
 
@@ -4237,7 +4444,7 @@ def _auto_work(a,binding,rows,state,root,con):
         _board_check(checkpoint['断点状态']!='待核旧批次','须先核验并绑定历史进度')
         if a.event in ('submit','block') and '批次目录' in checkpoint:
             plan=_auto_observation(Path(checkpoint['批次目录'])/'续查'/'团队查重.json')
-            _board_check(plan.get('领取记录')==job['记录号'] and plan.get('上传恢复')==[]
+            _board_check(plan.get('领取记录')==job['记录号'] and plan.get('迁移头','')==state['迁移头'] and plan.get('上传恢复')==[]
                          and plan.get('未入索引')==[],'须先重读团队目录、核销上传和回读索引')
     proposal=_auto_make(a,binding,job,a.event)
     if proposal is None:return emit(reason='总表已有该项')
@@ -4288,7 +4495,7 @@ def auto_parser(sub):
     p=sub.add_parser('auto')
     p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint issue queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
-    for key in ('schedule','window','packet','origin','delta','data','folder'):p.add_argument('--'+key,type=Path)
+    for key in ('schedule','window','packet','origin','delta','data','folder','old-snapshot','snapshot'):p.add_argument('--'+key,type=Path)
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
     p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 用户暂停'.split())

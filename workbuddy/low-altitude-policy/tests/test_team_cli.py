@@ -96,7 +96,7 @@ class TeamCliTests(unittest.TestCase):
         self.assertEqual(doc['目标'], '资料库/团队资料/'+BINDING)
         self.assertEqual([x['附件号'] for x in doc['待核上传']], ['', 'A1'])
         for record in doc['待核上传']:
-            suffix = '市级/示例省/示例市/示例办法/'+record['文件名']
+            suffix = '国家/示例省/示例市/示例办法/'+record['文件名']
             self.assertEqual(record['远端路径'], doc['目标']+'/'+suffix)
             self.assertEqual(record['暂存路径'], '续查/待上传/'+suffix)
             staged = self.folder / record['暂存路径']

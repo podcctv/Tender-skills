@@ -10,6 +10,8 @@ Version 1.5.0 can resume an expired assignment on the next successful poll after
 
 Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
+Version 1.7.1 archives issuing regions in a single hierarchy rooted at 国家. Existing receipts retain their original paths. Only an authorized owner can reconcile a move after all clients have upgraded.
+
 Version 1.7.0 adds capacity-aware assignment previews, linked follow-ups, a reviewable source guide with bounded feedback, and byte-preserving HTML archives. Upgrade every participant before using guide events or HTML packages. Keep the original schedule and board.
 
 ## Install or upgrade
