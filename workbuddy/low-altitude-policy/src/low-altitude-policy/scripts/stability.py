@@ -120,6 +120,15 @@ def _stable_markdown(doc):
                       f"最近定时状态 {history.get('最近定时状态','未见')}，错误码 {history.get('最近定时错误码') or '无已核错误码'}。",
                       history['恢复提示']])
     else:lines.append('未取得完整可核的计划与运行记录，无法据此确认触发。')
+    clock=doc.get('窗口核对')
+    if clock:
+        lines.extend(['','## 收尾窗口','',f"核对时有效余量 {clock['有效余秒']} 秒，最早限制为{clock['最早限制']}。"])
+    sample=doc.get('采集效率')
+    if sample:
+        lines+=['','## 单轮采集','',sample['统计范围']+'。新增证据与实际闭合分别统计。','']
+        for k in ('新增尝试数','新增重复检索次数','新增证据数','有效推进组数','已闭合数','重开数','停滞组数'):
+            value=sample.get(k)
+            lines.append('- '+k+'　'+(str(value) if value is not None else '无可比基线'))
     hotspots=view.get('常见异常',[])
     if hotspots:
         lines+=['','## 异常汇总','', '按可见历史统计。事件数与写表行数分开，处理状态需另核。','']
@@ -225,7 +234,7 @@ def _stable_auto(a,info):
                     src.update({k:prior[k] for k in ('预检摘要','预检状态','预检前版本','远端版本')})
                     src['预检核对']='开工时原输出与安装一致，调用时间另核'
             doc=dict(格式='巡检报告-1',范围='本机收尾时点',生成时间=_board_time().isoformat(),
-                     版本依据=src,核对=view,总表变化=_stable_delta(rows,anchor.get('基线')),
+                     版本依据=src,核对=view,窗口核对=info.get('窗口核对'),采集效率=info.get('采集效率'),总表变化=_stable_delta(rows,anchor.get('基线')),
                      本轮=dict(运行号前缀=run[:10],已结束=True,暂停原因=info['原暂停原因'],
                               结束时间戳=info['结束时间戳'],首尾版本一致=same if anchor else None,
                               起始摘要=anchor.get('总表摘要'),客户端触发来源='未按运行标识关联，不能从技能运行号推定'))

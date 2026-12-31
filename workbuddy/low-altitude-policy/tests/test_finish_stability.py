@@ -115,12 +115,14 @@ class FinishStability(unittest.TestCase):
         self.assertFalse(self.query('SELECT * FROM finished_runs WHERE lease=?', self.run))
         c.auto('heartbeat', '--run', self.run)
         self.query('DROP TRIGGER interrupt')
+        scope = self.query('SELECT scope FROM grants')[0][0]
         self.finish()
+        self.assertFalse(self.query('SELECT scope FROM grants'))
         self.query("UPDATE finished_runs SET scope='other' WHERE lease=?", self.run)
         c.auto('finish', '--run', self.run, reject=True)
         with patch('secrets.token_hex', return_value=self.run):
             self.query('UPDATE finished_runs SET scope=? WHERE lease=?',
-                       self.query('SELECT scope FROM grants')[0][0], self.run)
+                       scope, self.run)
             c.auto('tick', reject=True)
         self.assertFalse(self.query('SELECT * FROM runs'))
 

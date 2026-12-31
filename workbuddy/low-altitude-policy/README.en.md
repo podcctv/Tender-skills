@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.14.0
+
+[Unattended runs](src/low-altitude-policy/references/operations.md) track separate lease and client deadlines, prioritize work after a blocked attempt and reconcile original incident packets after close. Client exports can be normalized locally. Evidence diagnostics keep verified recovery copies separate. The [owner dashboard](src/low-altitude-policy/references/health.md) distinguishes shared tasks from local checkpoint changes. Try `python -IB scripts/batch.py health demo --out health-demo` in the installed skill.
+
 ## Release 1.13.1
 
 [Local run reports](src/low-altitude-policy/references/stability.md) track version evidence, new rows and queues. They separate scheduled runs, missed runs and manual launches. A repeated close returns the original receipt. The owner can [check one pending row](src/low-altitude-policy/references/rowcheck.md) before sending and verify the original packet after readback. Short bursts of the same CLI error retain individual event IDs and times in one packet. Try `python -IB scripts/batch.py stability selftest` offline.

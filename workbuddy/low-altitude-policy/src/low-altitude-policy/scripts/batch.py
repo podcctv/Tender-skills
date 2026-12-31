@@ -134,7 +134,7 @@ def _evidence_snapshot(folder, relative, *, hash_bytes=True):
                 raise ValueError('核验期间文件变化，请重核')
             return {'路径': rel, '大小': size, '摘要值': h.hexdigest()}, head, tail[-65557:]
     except (OSError, RuntimeError) as exc:
-        raise ValueError('证据文件不存在、不可读或路径异常') from exc
+        raise ValueError('证据文件不存在、不可读或路径异常 '+_evidencecare_error(exc)) from exc
 
 
 def file_facts(folder, relative):
@@ -2076,6 +2076,9 @@ def _checkpoint_issues(folder,job):
                 blocked.add((key,attempt['原因']))
                 yield dict(note(['visit',attempt['记录号']],'异常','检索','SOURCE_BLOCKED',attempt['原因'],
                            locate(key)+' '+str(attempt.get('子任务号','')),attempt['下一步']),_站点=_guide_host(attempt.get('网址')))
+        for old,new in _ops_resumed(folder,items):
+            yield note(['progress',old,new],'已恢复','恢复','SOURCE_RESUMED','原入口取得后续进展，受阻尝试 '+old[:10],
+                       locate(key)+' '+new[:10],'仅标记访问有进展，仍按原范围核实完整性')
     for row in logs:
         key=row.get('任务号')
         if key not in tasks or not own(key) or row.get('状态') not in ('失败','受阻'):continue
@@ -2170,7 +2173,7 @@ def _issue_sync(a,binding,rows,state,root,con,result):
     if a.action=='finish' and result.get('已结束') is False:
         _record_issues(con,binding,job or {},[dict(事件号='stop-'+a.run,环节='巡检',类别='异常',代码='EARLY_FINISH',
                        摘要='尚有可执行项，已拦截提前结束',位置='本机巡检',下一步='回读当前任务后继续采集')],known)
-    if a.action=='finish' and a.pause_reason and a.pause_reason!='用户暂停':
+    if a.action=='finish' and result.get('已结束') and a.pause_reason and a.pause_reason!='用户暂停':
         _record_issues(con,binding,job or {},[dict(事件号='pause-'+a.run,环节='巡检',类别='异常',代码='COLLECTION_PAUSE',
                        摘要=a.pause_reason,位置='本机巡检',下一步='刷新查重计划，核对原始上传响应或活动记录、派生网页和独立回读' if a.pause_reason=='网页转换待核' else '下轮先核实暂停原因再续查')],known)
     if status.startswith(('断点异常','本人多项','待核旧批次')) or (result.get('在途记录号') and a.action=='tick'):
@@ -2248,7 +2251,7 @@ def _capture_error(a,error):
     """Best effort. Never mask the original failure or capture arbitrary command arguments."""
     import secrets
     try:
-        if a.cmd=='incident' or a.cmd=='auto' and a.action=='issue':return
+        if a.cmd=='incident' or a.cmd=='auto' and a.action in ('issue','sweep'):return
         work=getattr(a,'workspace',None)
         if not work and getattr(a,'folder',None):
             work=next((p for p in a.folder.resolve().parents if (p/'政策归档目标.json').is_file()),None)
@@ -2259,6 +2262,9 @@ def _capture_error(a,error):
         reason=str(error) if type(error) is ValueError else type(error).__name__
         msg=dict(事件号='cli-'+secrets.token_hex(12),环节=stage,代码='CLI_ERROR',
                  摘要=reason,位置=a.cmd+' '+str(getattr(a,'action','')),下一步='核实原始报错和输入，按当前权限重试')
+        evidence=re.fullmatch(r'证据文件不存在、不可读或路径异常 (EVIDENCE_[A-Z_]+)',reason)
+        if evidence:
+            msg.update(代码=evidence[1],下一步='运行 evidencecare inspect 定位证据，核对摘要再隔离恢复')
         # Distinguish two errors reduced to the same public label. Neither the private text
         # nor this standalone digest enters the journal, packet or report.
         source=(getattr(a,'run',None) or '',hashlib.sha256(str(error).encode('utf-8','backslashreplace')).hexdigest())
@@ -5260,6 +5266,8 @@ def _collab_run_guard(a,folder,node,job,rows):
             slot=_fp([scope,job['任务号'],job['轮次']])
             current=con.execute('SELECT lease,until_at FROM runs WHERE scope=?',(scope,)).fetchone()
             grant=con.execute('SELECT lease,head FROM grants WHERE scope=?',(scope,)).fetchone()
+            client_end=_ops_limit(con,scope,run)
+            _board_check(client_end is None or client_end>_board_time().timestamp(),'客户端实际窗口已结束')
             _board_check(grant==(run,job['记录号']) and ident['节点']==node and ident['表标识']==a.table_id and saved==(slot,)
                          and current and run==current[0] and current[1]>_board_time().timestamp(),
                          '旧巡检窗口、错误批次或缺少 --auto-run，须重读总表后续做')
@@ -5287,6 +5295,18 @@ def _auto_work(a,binding,rows,state,root,con):
     epoch=int(now.timestamp())
     active=con.execute('SELECT lease,until_at FROM runs WHERE scope=?',(scope,)).fetchone()
     safe=bool(a.run and active and active[0]==a.run and active[1]>epoch)
+    if getattr(a,'budget',None):
+        _board_check(a.action in ('heartbeat','resume','finish'),'客户端截止仅用于心跳、续做和结束核对')
+        if safe:_ops_budget(con,scope,a.run,a.budget)
+    if a.action=='sweep':
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='last_finished'").fetchone():
+            marker=con.execute('SELECT lease FROM last_finished WHERE scope=?',(scope,)).fetchone()
+        else:marker=None
+        latest=con.execute('SELECT lease FROM finished_runs WHERE scope=? AND closed_at=(SELECT MAX(closed_at) FROM finished_runs WHERE scope=?)',(scope,scope)).fetchall()
+        last=marker if marker in latest else latest[0] if len(latest)==1 else None
+        _board_check(not active and last==(a.run,) and (binding['角色']!='负责人' or not writer_pending(binding))
+                     and not _auto_pending(con,scope),'仅在最近一轮已结束且无在途或其他巡检时核对异常')
+        return {'状态':'仅核对原异常包','允许开工':False,'异常待回读包数':0,'总表已更改':False}
     if a.action=='finish':
         receipt=con.execute('SELECT closed_at,reason FROM finished_runs WHERE scope=? AND lease=?',
                             (scope,a.run)).fetchone()
@@ -5294,6 +5314,7 @@ def _auto_work(a,binding,rows,state,root,con):
             return {'状态':'已结束本机本轮','运行号':a.run,'已结束':True,'重复结束':True,
                     '结束时间戳':receipt[0],'原暂停原因':receipt[1],'总表已更改':False}
         _board_check(safe,'本轮已失效，不能结束其他轮次')
+        clock=_ops_clock(con,scope,a.run,state,binding,active[1],now)
         grant=con.execute('SELECT head FROM grants WHERE scope=? AND lease=?',(scope,a.run)).fetchone()
         if grant and not _auto_pending(con,scope):
             for job in state['现状'].values():
@@ -5307,14 +5328,25 @@ def _auto_work(a,binding,rows,state,root,con):
                     queue=read(_guard_path(folder/'续查'/'待办队列.json'))
                     remaining=sum(t.get('地区',job['地区'])==job['地区'] for t in queue['可执行'])
                 except (ValueError,TypeError,OSError,KeyError,AttributeError):break
-                if remaining and not a.pause_reason and active[1]-epoch>120 and _board_deadline(job['期限'])>now:
+                if remaining and a.pause_reason in (None,'','窗口不足') and not clock['窗口不足']:
                     return {'状态':'仍有可执行项，先续查或说明暂停原因','运行号':a.run,
-                            '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False}
+                            '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False,'窗口核对':clock}
                 break
+        if a.pause_reason=='窗口不足' and not clock['窗口不足']:
+            return {'状态':'窗口仍充足，核实实际暂停原因','运行号':a.run,'已结束':False,
+                    '允许开工':False,'总表已更改':False,'窗口核对':clock}
         con.execute('INSERT INTO finished_runs VALUES(?,?,?,?)',(scope,a.run,epoch,a.pause_reason or ''))
+        con.execute('CREATE TABLE IF NOT EXISTS last_finished(scope TEXT PRIMARY KEY,lease TEXT)')
+        con.execute('INSERT OR REPLACE INTO last_finished VALUES(?,?)',(scope,a.run))
+        con.execute('DELETE FROM grants WHERE scope=? AND lease=?',(scope,a.run))
         con.execute('DELETE FROM runs WHERE scope=? AND lease=?',(scope,a.run))
         return {'状态':'已结束本机本轮','运行号':a.run,'已结束':True,'重复结束':False,
-                '结束时间戳':epoch,'原暂停原因':a.pause_reason or '','总表已更改':False}
+                '结束时间戳':epoch,'窗口核对':clock,'原暂停原因':a.pause_reason or '','总表已更改':False}
+    client_end=_ops_limit(con,scope,a.run) if safe else None
+    if safe and a.action=='queue' and a.event in ('submit','block','hint'):
+        _board_check(not _ops_clock(con,scope,a.run,state,binding,active[1],now)['窗口不足'],'仅余收尾窗口，暂缓新提交')
+    if client_end is not None and a.action in ('heartbeat','resume','queue') and client_end<=epoch:
+        return {'状态':'客户端实际窗口已结束，请收尾','运行号':a.run,'允许开工':False}
     if a.action=='heartbeat':
         _board_check(safe,'本机执行窗口已过期')
         con.execute('UPDATE runs SET until_at=? WHERE scope=?',(epoch+1500,scope))
@@ -5473,6 +5505,7 @@ def auto_run(a):
         with closing(_auto_journal(root,binding)) as con, con:
             result=_auto_work(a,binding,rows,state,root,con)
             if result.get('重复结束'):return result
+            _ops_enrich(a,binding,state,con,result)
             if a.action=='tick' and result.get('运行号'):
                 # Anchor the exact tick input in the lease transaction, before any later client edits.
                 try:
@@ -5508,7 +5541,7 @@ def auto_run(a):
                         result['归档提醒']='先刷新 collab plan 后逐件核对原上传回执和派生网页，核清前保留旧票，禁止移动或重传'
                 except (OSError,KeyError,ValueError,TypeError,AttributeError):
                     result['归档提醒']='查重历史异常，重读实物前禁止上传'
-            if a.action in ('tick','resume','checkpoint','issue','finish') and result.get('状态')!='本机已有巡查在执行':
+            if a.action in ('tick','resume','checkpoint','issue','finish','sweep') and result.get('状态')!='本机已有巡查在执行':
                 try:
                     return _issue_sync(a,binding,rows,state,root,con,result)
                 except (ValueError,TypeError,AttributeError,KeyError,OSError,sqlite3.Error,RecursionError):
@@ -5522,11 +5555,12 @@ def auto_run(a):
 def auto_parser(sub):
     p=sub.add_parser('auto')
     p.add_argument('--feedback',type=Path,action='append',default=[])
-    p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish heartbeat checkpoint issue queue prepare confirm resolve'.split())
+    p.add_argument('action',choices='bind plan reconcile scheduled tick resume finish sweep heartbeat checkpoint issue queue prepare confirm resolve'.split())
     for key in ('sheet','facts','workspace'):p.add_argument('--'+key,type=Path,required=True)
     for key in ('schedule','window','packet','origin','delta','data','folder','old-snapshot','snapshot','preflight','history'):p.add_argument('--'+key,type=Path)
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
+    p.add_argument('--budget',type=Path)
     p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 网页转换待核 用户暂停'.split())
     p.add_argument('--cadence',choices=('native','hourly','staggered'))
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
@@ -5928,6 +5962,10 @@ def main():
     _pulse_parser(sub)
     _rowcheck_parser(sub)
     _stable_parser(sub)
+    _clientmap_parser(sub)
+    _evidencecare_parser(sub)
+    _efficiency_parser(sub)
+    _health_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -5956,6 +5994,10 @@ def main():
         elif a.cmd=='pulse':info=_pulse_run(a)
         elif a.cmd=='rowcheck':info=_rowcheck_run(a)
         elif a.cmd=='stability':info=_stable_run(a)
+        elif a.cmd=='clientmap':info=_clientmap_run(a)
+        elif a.cmd=='evidencecare':info=_evidencecare_run(a)
+        elif a.cmd=='efficiency':info=_efficiency_run(a)
+        elif a.cmd=='health':info=_health_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
@@ -5981,13 +6023,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_'),('clientmap','_clientmap_'),('evidencecare','_evidencecare_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()
