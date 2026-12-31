@@ -10,6 +10,8 @@ Version 1.5.0 can resume an expired assignment on the next successful poll after
 
 Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
+Version 1.7.0 adds capacity-aware assignment previews, linked follow-ups, a reviewable source guide with bounded feedback, and byte-preserving HTML archives. Upgrade every participant before using guide events or HTML packages. Keep the original schedule and board.
+
 ## Install or upgrade
 
 If Gitee has not yet mirrored a version, verify the installer and archive against the release manifest in the same trusted commit and use the local archive command in [the Chinese README](README.md). Automatic checks continue to use Gitee.
