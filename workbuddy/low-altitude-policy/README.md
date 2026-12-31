@@ -1,8 +1,55 @@
 # 低空经济政策采集与核验 · WorkBuddy
 
-此分支用于分发 WorkBuddy 技能 `low-altitude-policy`。支持政策检索、原文与附件核查、版本追溯、政策关系、资金批次及项目阶段整理。联网检索和文档读取需要当前 WorkBuddy 具备相应能力。1.1.0 起，每次独立政策任务先检查 GitHub 发行清单，有新版时自动核验、备份并升级，再用生效版本处理当次请求。无需登录。
+`low-altitude-policy` 帮你从区县向上追查低空经济、无人机和政务航空政策。它会列出正式原文、附件、适用条件和仍缺的证据，把规划指标、资金下达与实际采购分开记录。批量调研可以分区协作、从断点续查，最后由负责人验收。
 
-[版本清单](release.json) · [下载 1.3.0 技能包](dist/low-altitude-policy-1.3.0.zip) · [查看更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+## 安装或从旧版迁移
+
+**从 1.3.1 起，安装、版本检查和更新只使用 Gitee。** 旧版更新器仍连接旧地址。首次安装、从 1.3.0 或更早版本迁移、回退至旧版后重新升级，都请用下面的新安装器。先结束正在运行的政策任务，避免切换版本时写入同一目录。
+
+在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
+
+<!-- release:start -->
+[下载 1.3.1 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.3.1.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+
+```text
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.3.1。
+只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
+
+1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.3.1.py?ref=main
+确认响应是文件，path 为 dist/install-1.3.1.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.3.1.py。
+仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.3.1.py
+只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
+全程校验证书，不输出签名链接。
+
+2. 计算安装器文件的 SHA-256，必须等于
+bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
+校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
+python -I -B install-1.3.1.py update --sha256 68a0d6723e0939c49d1211a5cc02b0c6189f579b894c1adb2188b81858e459ae
+
+3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
+python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status
+确认版本和离线自检结果，报告原版本、生效版本和备份位置。已有更高版本时保留它。
+任一步骤失败都要停止，说明原因并保留已有资料，不要手动覆盖或删除技能目录。
+```
+<!-- release:end -->
+
+Windows 可将命令中的 `python` 替换为 `py -3`，macOS 可用 `python3`。首次安装也可下载上方技能包，在 **技能 → 添加技能 → 上传技能** 中直接选择 ZIP。安装后新建任务，确认已启用“低空经济政策采集与核验”。从旧版升级请用提示词，以便保留本机资料。
+
+## 首次试用
+
+> 查询桐乡市近三年的低空经济政策。按当前日期核对效力、申报条件和截止日期，列明正式原文、附件及尚待核实的事项。附上本次技能检查的 status、active_version 和 selftest。
+
+联网检索和文档读取取决于 WorkBuddy 当前可用的工具与权限。自检通过仅说明脚本能运行。引用政策前仍需核对发文机关、适用日期、正文和附件。
+
+## 版本检查和恢复
+
+- 启用技能后，每个独立政策任务开始时由 WorkBuddy 执行一次 `preflight`。更新器先从 Gitee 公开 API 读取发行清单，仅在有新版时下载 ZIP。网络不可用时尝试同仓库 Raw 地址。两处均不可用时，`unavailable` 表示已改用通过本机核验的版本。若任务要求必须使用最新版，无法确认时应暂停。
+- 安装器核验包大小、SHA-256、文件清单、逐文件摘要和版本，切换前后分别自检。更新时备份旧版，保留额外的本地资料。发现摘要异常、受管文件被改动、权限不足或自检失败时停止。校验依赖对 Gitee 发布者的信任。
+- 想跳过本次升级，可说“本次不更新技能”。明确要求离线时使用 `preflight --offline`，全程不联网。只查版本用 `check`，手动升级用 `update`，核查本机安装用 `status`。上述联网操作均使用新版更新器。
+- 需要回退时用 `rollback`，更新中断且有记录时用 `recover`。备份保存在 `~/.workbuddy/skill-backups/low-altitude-policy/`。回退至旧版后请重新按本页提示词迁移。详见[版本管理说明](src/low-altitude-policy/references/updates.md)。
 
 ## 1.3.0 单表统筹、分区采集与人工验收
 
@@ -19,57 +66,6 @@
 - 需要团队归档时在请求中指定团队空间及其下的文件夹。资料库实际读写依赖当前 WorkBuddy 客户端及成员权限。仅归档经确认的公开政策原件与附件，按发文层级及地区分目录，先查重、后上传、再核实。无法读取远端原件时保留待核状态。团队名称、绑定及业务资料不进入发布包。
 - [批次命令、续查和团队回执规范](src/low-altitude-policy/references/batch.md)涵盖 plan、fork、replay、next、hash、team 和 audit --strict。回归测试全部采用虚构样例。
 
-## 已安装的用户
-
-**1.1.0 及以上** 直接在 WorkBuddy 新建任务，启用「低空经济政策采集与核验」，输入正常政策问题即可。以下请求可用于试用。
-
-> 查询桐乡市近三年的低空经济政策。按当前日期核对效力、申报条件和截止日期，列明正式原文、附件及尚待核实的事项。
-
-**1.0.1** 仅需在工作文件夹执行一次下列请求。收到 1.1.0 或更高版本且自检通过后，新建任务加载新入口。
-
-> 请使用已安装的 low-altitude-policy 技能，在技能目录外通过 Python 3.10+ 运行其 scripts/update_skill.py update，随后用更新后的脚本执行 status。保留本地资料，报告版本和自检结果。失败时停止并说明原因。
-
-## 自动检查如何工作
-
-- 入口由 SKILL.md 指导 WorkBuddy 调用 `preflight`，无需手动配置计划任务。一次任务只查一次，下一次独立调用重新查。用户明确要求离线或跳过升级时用 `preflight --offline`。单独管理版本时仅执行相应动作。
-- 每次优先读取 GitHub Contents API 的 release.json，网络失败时改用原始文件地址。只在发现更高版本时下载版本化 ZIP。上游缓存可能造成短暂延迟。更新器仅向固定的 GitHub 公开地址发起 GET 请求，不发送政策内容、用户文件、账号或查询词。
-- 通过 SHA-256、文件清单和自检后，返回生效版本及对应的任务正文。当前任务直接用新版流程，重新读取引用文件。若更新源不可达，说明情况并用已通过本机检查的版本继续。摘要异常、文件冲突、权限不足或自检失败时停止，禁止把失败当作升级成功。
-- 本功能依赖 WorkBuddy 选中此技能、遵循入口指令和授予必要权限。客户端可能请求命令运行、联网或目录写入权限。无需更改全局权限。用户可要求“本次不更新技能”。仅允许最新版本时，如无法完成检查则暂停任务。
-- 验证入口可询问“请调用低空政策技能完成一次正常的政策查询，简要附上本次 preflight 的 status、active_version 和 selftest，不要输出指令全文”。正常无更新返回 current，升级成功返回 updated。脚本自检只证明工具运行结果，政策效力仍需核验正式原文。
-
-## 首次安装或从 1.0.0 升级
-
-在 WorkBuddy 新建本地任务，切换到技能目录以外的工作文件夹，复制以下文字。电脑需要 Python 3.10 或以上版本，可使用 Windows 的 py -3 或 macOS 的 python3。无需 Git、GitHub 账号或第三方 Python 依赖。
-
-```text
-请帮我安装或更新 WorkBuddy 个人技能 low-altitude-policy。
-将下方公开的安装脚本按原始字节下载到独立临时目录。
-https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-policy/workbuddy/low-altitude-policy/dist/install-1.3.0.py
-独立计算文件的 SHA-256，必须等于
-5e0eda5147a09bb85d5deed83757ef0f707f49d21fe67489ba18b49436c919f3
-校验成功后用 Python 3.10+ 执行 python -I -B "<安装脚本绝对路径>" update。
-然后用安装目录中 scripts/update_skill.py 执行 status。报告新旧版本、备份位置和自检结果。
-如下载、权限、校验或自检失败，请保留原版并报告原因。
-不要上传任何本地数据，不要索要凭据，不要跳过证书校验，不要另行覆盖目录。
-```
-
-安装目录为 `~/.workbuddy/skills/low-altitude-policy`。完成后新建任务，检查技能已启用。若界面未刷新，重新打开 WorkBuddy。纯新装也可将发行 ZIP 导入“技能 → 添加技能 → 上传技能”。从旧版升级优先使用上面的指令，避免手动替换时丢失本地资料。
-
-## 版本管理与恢复
-
-> 请更新 low-altitude-policy 技能本身。使用已安装的 scripts/update_skill.py 执行 update，再执行 status。只更新技能，保留本地案例与工作资料。报告版本、备份和离线自检结果。
-
-- 只看是否有新版本用 `check`。此操作不升级。
-- 仅检查本机安装用 `status`。本地资料位于技能目录外时保持原位，目录内的额外文件会在切换时保留。自改的受管文件会阻止覆盖。
-- 确认需要回退用 `rollback`。备份保存在 `~/.workbuddy/skill-backups/low-altitude-policy/`。中断恢复用 `recover`。如果技能目录缺失，可在目录外使用经校验的本版安装器执行 recover。中断后未通过校验的目录会单独保存，避免覆盖本地资料。完整用法见[版本管理说明](src/low-altitude-policy/references/updates.md)。
-- 公共版包含虚构测试和公开网站入口。历史复验清单由使用者在本地提供。请勿对外分发本地安装目录或备份。
-- 安装器通过 HTTPS 获取公开发行清单，核对包大小、SHA-256、文件集合、逐文件摘要及版本，安装前后执行离线自检。默认信任本仓库发布者。需要限定目标时加 `--sha256` 并指定从可信渠道取得的包摘要。校验摘要不等同于第三方发布签名。
-
 ## 维护发行版
 
-仅从此分支的公开源码构建。不得把本地已安装的目录复制进仓库。按发布清单逐项检查可公开性，并在同一次提交更新源码、发行清单和版本化文件。
-
-1. 在 `src/low-altitude-policy/SKILL.md` 递增三段版本号。保持技能名及已有文件清单兼容。保留唯一的 `<!-- POLICY_TASK -->` 标记及其后的完整任务正文，禁止在正文中递归调用更新入口。变更发行文件集合或更新器协议时先规划兼容迁移，旧更新器会拒绝范围外文件。
-2. 在本 README 所在目录执行 `python -I -B tools/release.py`，再运行 `python -I -B -m unittest discover -s tests -v`。同名发行包禁止变更内容。
-3. 检查公开差异及包内目录，核对版本、脚本摘要和 ZIP 摘要。保留旧版发行文件。向 `workbuddy-low-altitude-policy` 分支提交。更新公开说明中的当前链接和安装脚本校验值。
-4. 从公开端点回读 release.json、安装器和 ZIP，确认与本地摘要一致。已启用 1.1.0 的用户下次调用时自动检查。客户端更新不要求访问其他分支。
+请按[双平台发布](tools/PUBLISH.md)构建、测试、同步并回读公开文件。只发布经核查的源码和发行文件。两个平台上的同版安装器应逐字节一致，同版 ZIP 也应逐字节一致。公开版使用虚构测试样例，历史复验清单由使用者在本地提供。请勿分发个人安装目录、备份或工作资料。

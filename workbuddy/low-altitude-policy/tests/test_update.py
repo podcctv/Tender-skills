@@ -1,4 +1,5 @@
 """Offline updater regression tests. Run after building release.json and the ZIP."""
+import base64
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import re
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 import zipfile
 
 
@@ -15,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "low-altitude-policy"
 TASK_MARKER = "<!-- POLICY_TASK -->"
 NEW_TASK_TEXT = "Synthetic instruction for the next patch only."
+API = "https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/"
+RAW_PATH = "/Flanker/low-altitude-policy/raw/main/"
+RAW = "https://gitee.com" + RAW_PATH
+SIGNED = "https://raw.giteeusercontent.com" + RAW_PATH
 SOURCE = ROOT / "src" / NAME / "scripts" / "update_skill.py"
 SPEC = importlib.util.spec_from_file_location("update_skill", SOURCE)
 updater = importlib.util.module_from_spec(SPEC)
@@ -23,6 +29,22 @@ SPEC.loader.exec_module(updater)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def contents(path, body):
+    return dict(type="file", path=path, size=len(body), encoding="base64",
+                content=base64.b64encode(body).decode("ascii"))
+
+
+def response(url, body):
+    result = io.BytesIO(body)
+    result.status = 200
+    result.geturl = lambda: url
+    return result
+
+
+def redirect(url, location):
+    return urllib.error.HTTPError(url, 302, "Found", {"Location": location}, io.BytesIO())
 
 
 def pack(files):
@@ -103,10 +125,7 @@ class UpdateTests(unittest.TestCase):
             "release.json": json.dumps(meta).encode("utf-8"),
             package: blob if archive is None else archive,
         }
-        prefix = (f"https://raw.githubusercontent.com/{updater.REPO}/"
-                  f"{updater.BRANCH}/{updater.PREFIX}/")
-        api_manifest = (f"https://api.github.com/repos/{updater.REPO}/contents/"
-                        f"{updater.PREFIX}/release.json?ref={updater.BRANCH}")
+        endpoints = {API + path + "?ref=main": path for path in resources}
         requested = []
 
         def respond(req, timeout):
@@ -114,17 +133,10 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(req.get_method(), "GET")
             self.assertIsNone(req.data)
             self.assertFalse(req.has_header("Authorization"))
-            if req.full_url == api_manifest:
-                key = "release.json"
-            else:
-                self.assertTrue(req.full_url.startswith(prefix))
-                key = req.full_url.removeprefix(prefix)
-            self.assertIn(key, resources)
+            self.assertIn(req.full_url, endpoints)
+            key = endpoints[req.full_url]
             requested.append(key)
-            response = io.BytesIO(resources[key])
-            response.status = 200
-            response.geturl = lambda: req.full_url
-            return response
+            return response(req.full_url, json.dumps(contents(key, resources[key])).encode())
 
         self.opener.open.side_effect = respond
         return requested
@@ -177,9 +189,7 @@ class UpdateTests(unittest.TestCase):
         self.assert_active(updater.execute("preflight", self.home), "unavailable", self.version)
         self.assertEqual(self.opener.open.call_count, 2)
         urls = [call.args[0].full_url for call in self.opener.open.call_args_list]
-        self.assertTrue(urls[0].startswith("https://api.github.com/"))
-        self.assertTrue(urls[1].startswith("https://raw.githubusercontent.com/"))
-        self.assertTrue(all("/release.json" in url for url in urls))
+        self.assertEqual(urls, [API + "release.json?ref=main", RAW + "release.json"])
         self.assertEqual(updater.fingerprint(self.live), before)
 
     def test_preflight_rejects_locally_changed_instructions_even_when_offline(self):
@@ -232,14 +242,10 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.install()["status"], "current")
         self.assertFalse(any(p.is_dir() for p in self.backups.iterdir()))
 
-    def test_public_download_with_api_fallback(self):
-        repo = "podcctv/Tender-skills"
-        branch = "workbuddy-low-altitude-policy"
-        prefix = "workbuddy/low-altitude-policy"
-        raw = f"https://raw.githubusercontent.com/{repo}/{branch}/{prefix}/"
-        api = f"https://api.github.com/repos/{repo}/contents/{prefix}/"
+    def test_public_download_with_raw_fallback(self):
         files = {"release.json": self.metadata, "dist/" + self.archive_name: self.original}
-        responses = {api + key + "?ref=" + branch: value for key, value in files.items()}
+        suffix = "?signature=test_value-1%3D"
+        responses = {SIGNED + key + suffix: value for key, value in files.items()}
         requested = []
 
         def respond(req, timeout):
@@ -249,13 +255,15 @@ class UpdateTests(unittest.TestCase):
             self.assertFalse(req.has_header("Authorization"))
             url = req.full_url
             requested.append(url)
-            if url.startswith(raw):
-                raise OSError("Simulated unavailable raw endpoint")
+            if url.startswith(API):
+                self.assertIn(url, [API + key + "?ref=main" for key in files])
+                raise OSError("Simulated unavailable API endpoint")
+            if url.startswith(RAW):
+                key = url.removeprefix(RAW)
+                self.assertIn(key, files)
+                raise redirect(url, SIGNED + key + suffix)
             self.assertIn(url, responses)
-            response = io.BytesIO(responses[url])
-            response.status = 200
-            response.geturl = lambda: url
-            return response
+            return response(url, responses[url])
 
         self.opener.open.side_effect = respond
         self.assertEqual(updater.execute("check", self.home)["status"], "available")
@@ -263,8 +271,58 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(updater.execute("update", self.home)["status"], "installed")
         self.assertEqual(updater.execute("update", self.home)["status"], "current")
         for key, expected in (("release.json", 3), ("dist/" + self.archive_name, 1)):
-            self.assertEqual(requested.count(raw + key), expected)
-            self.assertEqual(requested.count(api + key + "?ref=" + branch), expected)
+            self.assertEqual(requested.count(API + key + "?ref=main"), expected)
+            self.assertEqual(requested.count(RAW + key), expected)
+            self.assertEqual(requested.count(SIGNED + key + suffix), expected)
+
+    def test_direct_raw_and_api_integrity_checks(self):
+        raw = RAW + "release.json"
+        api = API + "release.json?ref=main"
+        self.opener.open.side_effect = [OSError(), response(raw, self.metadata)]
+        self.assertEqual(updater.latest(), self.release)
+        data = contents("release.json", self.metadata)
+        for change in ({"path": "other/release.json"}, {"encoding": "raw"}, {"type": "dir"},
+                       {"size": 16385}, {"size": True}, {"size": len(self.metadata) + 1},
+                       {"content": data["content"] + "!"}, {"content": None}):
+            with self.subTest(change=change):
+                self.opener.open.side_effect = [response(api, json.dumps(data | change).encode())]
+                with self.assertRaises(ValueError):
+                    updater.latest()
+        self.opener.open.side_effect = [response(api, b"x" * 40000)]
+        with self.assertRaisesRegex(ValueError, "过大"):
+            updater.latest()
+
+    def test_reject_unexpected_redirects_and_avoid_logging_signature(self):
+        raw = RAW + "release.json"
+        api = API + "release.json?ref=main"
+        signed = SIGNED + "release.json?signature=temporary"
+        for invalid in (signed.replace("https:", "http:"),
+                        signed.replace(".com/", ".com.invalid/"),
+                        signed.replace(".com/", ".com:444/"),
+                        signed.replace("https://", "https://user@"),
+                        signed.replace("/main/", "/other/"),
+                        signed.replace("release.json", "other.json"),
+                        signed.split("?")[0], signed + "&foo=1", signed + "#anchor"):
+            with self.subTest(invalid=invalid):
+                self.opener.open.side_effect = [OSError(), redirect(raw, invalid)]
+                with self.assertRaisesRegex(ValueError, "跳转"):
+                    updater.latest()
+        for attempts in ([redirect(api, signed)],
+                         [OSError(), redirect(raw, signed), redirect(signed, signed)]):
+            self.opener.open.side_effect = attempts
+            with self.assertRaisesRegex(ValueError, "跳转"):
+                updater.latest()
+        self.opener.open.side_effect = [OSError(), redirect(raw, signed), OSError(signed)]
+        with self.assertRaises(updater.Unavailable) as caught:
+            updater.latest()
+        self.assertNotIn("temporary", str(caught.exception))
+
+    def test_reject_non_release_paths_before_request(self):
+        for path in ("../release.json", "README.md", "dist/other-1.0.0.zip",
+                     "dist/low-altitude-policy-1.0.0.zip?ref=other"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                updater.get(path, 256)
+        self.opener.open.assert_not_called()
 
     def test_upgrade_and_rollback_use_current_local_data(self):
         self.install()

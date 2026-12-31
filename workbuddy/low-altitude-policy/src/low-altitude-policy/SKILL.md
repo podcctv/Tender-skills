@@ -2,10 +2,10 @@
 name: low-altitude-policy
 display_name: 低空经济政策采集与核验
 display_name_en: Low-Altitude Economy Policy Research
-description: "中国低空经济、无人机、政务航空、一网统飞等政策的检索、原文和附件补查、效力与历史版本核对、上下位文件追踪、奖补申报、区县覆盖和增量复检。适用于查地方政策、查依据、核验浙江政策资料包、复验本地清单或从条款梳理售前线索。每次政策任务先检查 GitHub 公开版本并自动升级，离线任务除外。支持目标模式连续补查、断点续查和优先查 WorkBuddy 团队资料、通过单张在线 CSV 发任务、领取、分区补抓、归档、人工验收和退回。可单独检查、更新或回退技能。单纯查中标、制作营销方案或联系人表时不触发。"
+description: "中国低空经济、无人机、政务航空、一网统飞等政策的检索、原文和附件补查、效力与历史版本核对、上下位文件追踪、奖补申报、区县覆盖和增量复检。适用于查地方政策、查依据、核验浙江政策资料包、复验本地清单或从条款梳理售前线索。每次联网政策任务仅从 Gitee 检查并更新技能，离线或指定跳过更新时除外。支持目标模式连续补查、断点续查和优先查 WorkBuddy 团队资料、通过单张在线 CSV 发任务、领取、分区补抓、归档、人工验收和退回。可单独检查、更新或回退技能。单纯查中标、制作营销方案或联系人表时不触发。"
 description_zh: "每次联网任务先检查并自动更新技能。按国家、省、市、县追查正式文本和附件，分清规划、执行与采购，给出条款依据、缺口及复查方法。"
 description_en: "Trace official Chinese drone policies, verify versions and attachments, and separate policy evidence from procurement leads."
-version: "1.3.0"
+version: "1.3.1"
 author: "podcctv"
 examples_zh:
   - "离线自检低空政策技能，用虚构样例检查文号角色和附件，不访问网站。"
@@ -26,7 +26,7 @@ examples_en:
 python -I -B "<本技能安装目录>/scripts/update_skill.py" preflight
 ```
 
-1. 使用本次加载的个人技能实际绝对路径，须为当前用户的 `~/.workbuddy/skills/low-altitude-policy`。在技能目录外运行，Windows 可用 `py -3`，macOS 可用 `python3`，需 Python 3.10+。只传固定参数，禁止上传工作资料。离线自检、明确只读本地、禁止联网或本次不要更新时，命令末尾加 `--offline`，不查 GitHub。用户禁止联网时业务流程也全程离线。
+1. 使用本次加载的个人技能实际绝对路径，须为当前用户的 `~/.workbuddy/skills/low-altitude-policy`。在技能目录外运行，Windows 可用 `py -3`，macOS 可用 `python3`，需 Python 3.10+。只传固定参数，禁止上传工作资料。版本检查和更新只使用 Gitee 的 `Flanker/low-altitude-policy` 仓库。离线自检、明确只读本地、禁止联网或本次不要更新时，命令末尾加 `--offline`，跳过联网检查。用户禁止联网时业务流程也全程离线。
 2. 命令成功后以返回的 `active_version` 和 `instructions` 直接完成本次任务。引用文件和业务脚本均从返回的 `target` 目录重新读取。不要采用会话缓存的旧规则，不要再次调用任务入口。若输出截断，读取 `instructions_path` 中同版本的“本次任务流程”起至文末。
 3. 正常无更新时直接办事。更新成功时简报新旧版本。返回 `unavailable` 或 `held` 时简述原因并使用已核验的本机版。用户要求必须最新版且未确认时停止。命令失败、缺权限、目录不符或校验异常时，说明未完成的步骤并停止自动执行，不绕过授权，不自行下载替换，不宣称已更新。
 

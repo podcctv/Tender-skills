@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """WorkBuddy public skill updater. Python 3.10+, standard library only."""
 import argparse
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -16,14 +17,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
 
 NAME = 'low-altitude-policy'
-REPO = 'podcctv/Tender-skills'
-BRANCH = 'workbuddy-low-altitude-policy'
-PREFIX = 'workbuddy/low-altitude-policy'
+REPO = 'Flanker/low-altitude-policy'
+BRANCH = 'main'
 LOCAL = 'references/cases-zj.json'
 INVENTORY = 'references/release-files.json'
 LEGACY = frozenset('''SKILL.md references/batch.md references/evidence.md references/metrics.md
@@ -70,31 +71,64 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
+def read_public(agent, url, limit, timeout, *, raw_path=None):
+    """Only Gitee's Raw endpoint may redirect, once, to its signed same-path file."""
+    headers = {'User-Agent':'WorkBuddy-Low-Altitude-Policy', 'Cache-Control':'no-cache'}
+    try:
+        response = agent.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            if not 300 <= exc.code < 400:
+                raise
+            location = exc.headers.get('Location', '')
+            require(raw_path and exc.code == 302 and re.fullmatch(
+                    re.escape('https://raw.giteeusercontent.com' + raw_path) +
+                    r'\?signature=[A-Za-z0-9_+%./=-]{1,4096}', location), '拒绝非预期的 Gitee 跳转')
+        return read_public(agent, location, limit, timeout)
+    with response as r:
+        require(r.status == 200 and r.geturl() == url, '响应异常')
+        body = r.read(limit + 1)
+        require(0 < len(body) <= limit, '响应为空或过大')
+        return body
+
+def contents(raw, relative, limit):
+    """Decode the Contents API response without following any embedded URL."""
+    data = json.loads(raw)
+    require(isinstance(data, dict) and data.get('type') == 'file'
+            and data.get('path') == relative and data.get('encoding') == 'base64'
+            and type(data.get('size')) is int and 0 < data['size'] <= limit
+            and isinstance(data.get('content'), str), 'Gitee 文件信息异常')
+    body = base64.b64decode(data['content'], validate=True)
+    require(len(body) == data['size'], 'Gitee 文件大小与内容不一致')
+    return body
+
 def get(relative, limit, *, automatic=False):
-    """Only fixed GitHub HTTPS hosts, no login, no local data or arbitrary redirects."""
-    raw = f'https://raw.githubusercontent.com/{REPO}/{BRANCH}/{PREFIX}/{relative}'
-    api = f'https://api.github.com/repos/{REPO}/contents/{PREFIX}/{relative}?ref={BRANCH}'
+    """Read only the manifest and versioned ZIP from the public Gitee repository."""
+    require(relative == 'release.json' or re.fullmatch(
+            rf'dist/{re.escape(NAME)}-[0-9]{{1,6}}\.[0-9]{{1,6}}\.[0-9]{{1,6}}\.zip', relative),
+            '发行文件路径无效')
+    api = f'https://gitee.com/api/v5/repos/{REPO}/contents/{relative}?ref={BRANCH}'
+    raw_path = f'/{REPO}/raw/{BRANCH}/{relative}'
     agent = urllib.request.build_opener(NoRedirect())
+    timeout = 7 if automatic else 25
     errors = []
-    # Prefer the shorter-lived Contents response for per-task version checks.
-    endpoints = (api, raw) if automatic and relative == 'release.json' else (raw, api)
-    for url in endpoints:
-        req = urllib.request.Request(url, headers={'User-Agent': 'WorkBuddy-Low-Altitude-Policy',
-                                     'Accept': 'application/vnd.github.raw+json' if url==api else '*/*',
-                                     'Cache-Control':'no-cache'})
+    for url in (api, 'https://gitee.com' + raw_path):
         try:
-            with agent.open(req, timeout=7 if automatic else 25) as r:
-                require(r.status == 200 and r.geturl() == url, '响应异常')
-                body = r.read(limit + 1)
-                require(0 < len(body) <= limit, '响应为空或过大')
-                if relative.endswith('.zip'):
-                    require(body[:4] == b'PK\x03\x04', '未取得 ZIP')
-                else:
-                    require(isinstance(json.loads(body), dict), '未取得版本信息')
-                return body
+            if url == api:
+                wire_limit = 4 * ((limit + 2) // 3) + 8192
+                body = contents(read_public(agent, url, wire_limit, timeout), relative, limit)
+            else:
+                body = read_public(agent, url, limit, timeout, raw_path=raw_path)
+            if relative.endswith('.zip'):
+                require(body[:4] == b'PK\x03\x04', '未取得 ZIP')
+            else:
+                require(isinstance(json.loads(body), dict), '未取得版本信息')
+            return body
         except (OSError, http.client.HTTPException) as exc:
-            errors.append(str(exc))
-    raise Unavailable('无法读取 GitHub 公开文件，保留原版。' + ' / '.join(errors))
+            # A transport error may include a short-lived signed download URL.
+            errors.append(f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError)
+                          else type(exc).__name__)
+    raise Unavailable('无法读取 Gitee 公开文件，保留原版。' + ' / '.join(errors))
 
 def latest(*, automatic=False):
     meta = json.loads(get('release.json', 16384, automatic=automatic))
@@ -325,7 +359,7 @@ def execute(action, home, archive=None, expected=None, *, offline=False):
             result = operate(action, live, backups, None, None, offline=offline)
         except Unavailable:
             result = operate('status', live, backups, None, None)
-            result.update(status='unavailable', warning='无法取得 GitHub 版本或安装包，本次使用已核验的本机版本')
+            result.update(status='unavailable', warning='无法取得 Gitee 版本或安装包，本次使用已核验的本机版本')
         active = inventory(live)[0]
         require(active == result.get('installed', result['local']), '运行过程中技能发生变化，请重新调用')
         instructions = task_body(live, active)
