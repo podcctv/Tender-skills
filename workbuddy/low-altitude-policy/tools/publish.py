@@ -71,7 +71,16 @@ def sync(repo, version, gh_url, ge_url, *, initial_gitee, dry_run=False, mirror_
         validate_history(repo, ge, commit)
     mirror = ge
     if existing != tree:
-        if ge != initial_gitee:
+        # Reviewed merge of Gitee PR 1. Match both sides exactly, with no trust in later edits.
+        if ge_url == GITEE and ge == "3267c3edbcab4b0f15850276a4107f904df6fa8f":
+            previous = "ab0153e9519312e3210fd00f8711185762edd328"
+            ensure(git(repo, "merge-base", previous, commit) == previous and
+                   git(repo, "rev-parse", commit + ":" + SUBDIR + "/LICENSE") ==
+                   git(repo, "rev-parse", ge + ":LICENSE") and
+                   git(repo, "rev-parse", commit + ":" + SUBDIR + "/README.md") ==
+                   "f5790aae99e8677d509013c70320f7386a722152",
+                   "已复核的 Gitee 文档与合并内容不符，请重新核对")
+        elif ge != initial_gitee:
             source = git(repo, "show", "-s", "--format=%B", ge)
             marker = re.search(r"^Policy-Source: ([0-9a-f]{40})$", source, re.M)
             ensure(marker, "Gitee 有独立提交，停止覆盖。请先核对并合并改动")
@@ -140,7 +149,7 @@ def check_files(files):
     for name in sorted(files):
         path = ROOT / name
         ensure(path.is_file() and not path.is_symlink(), "发布文件缺失或指向链接 " + name)
-        ensure(name in {"README.md", "README.en.md", ".gitignore", ".gitattributes", "release.json"}
+        ensure(name in {"LICENSE", "README.md", "README.en.md", ".gitignore", ".gitattributes", "release.json"}
                or re.fullmatch(r"dist/(?:install-\d+\.\d+\.\d+\.py|low-altitude-policy-\d+\.\d+\.\d+\.zip)", name)
                or re.fullmatch(r"tests/test_[a-z_0-9]+\.py", name)
                or name in {"tools/PUBLISH.md", "tools/publish.py", "tools/release.py"}

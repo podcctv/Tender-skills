@@ -2,3 +2,4 @@
 *.md text eol=lf
 *.json text eol=lf
 *.zip binary
+LICENSE -text whitespace=cr-at-eol
