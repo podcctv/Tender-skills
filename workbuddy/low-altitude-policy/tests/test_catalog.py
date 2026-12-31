@@ -145,7 +145,7 @@ class CatalogTests(unittest.TestCase):
             file=self.root/name
             file.parent.mkdir(parents=True,exist_ok=True)
             file.write_bytes(raw)
-        for mode,flag in [('opportunity','--selftest'),('catalog','verify')]:
+        for mode,flag in [('opportunity','--selftest'),('catalog','verify'),('pagecheck','--selftest'),('checkup','--offline')]:
             r=subprocess.run([sys.executable,'-IB',str(self.root/'scripts/batch.py'),mode,flag],
                              capture_output=True,encoding='utf-8',timeout=30)
             self.assertEqual(r.returncode,0,r.stderr)

@@ -24,6 +24,7 @@ def packaged_sources():
     # Previous updaters only accept the established archive paths. Bundle audited text
     # assets and the CLI at build time without eval, runtime extraction or new dependencies.
     additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
+    additions.update({'scripts/pagecheck.py','references/pagecheck.md'})
     names={p.relative_to(SRC).as_posix() for p in u.tree_paths(SRC) if p.is_file()}
     u.require(names==u.PUBLIC|additions,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')
     docs={name:u.normalized((SRC/name).read_bytes()) for name in sorted(names)}
@@ -41,9 +42,11 @@ def packaged_sources():
     batch=insert(docs['scripts/batch.py'].decode(),'data',
                  '_catalog_assets = '+repr(assets)+'\ndef _catalog_text(name):return _catalog_assets[name]')
     batch=insert(batch,'opportunity',docs.pop('scripts/opportunity.py').decode(),'        ')
+    batch=insert(batch,'pagecheck',docs.pop('scripts/pagecheck.py').decode(),'        ')
     compile(batch,'scripts/batch.py','exec')
     docs['scripts/batch.py']=batch.encode()
     docs['references/batch.md']+=b'\n'+docs.pop('references/opportunity.md')
+    docs['references/batch.md']+=b'\n'+docs.pop('references/pagecheck.md')
     u.require(set(docs)==u.PUBLIC,'发行目录错误')
     return docs
 

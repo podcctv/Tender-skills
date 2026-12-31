@@ -3117,16 +3117,17 @@ def _guard_path(p):
     return p
 
 
-def _collab_home():
+def _collab_home(*,readonly=False):
     import secrets
     root=Path.home()
     for part in ('','.workbuddy','skill-state','low-altitude-policy'):
         root=root/part
-        if part:root.mkdir(mode=0o700,exist_ok=True)
+        if part and not readonly:root.mkdir(mode=0o700,exist_ok=True)
         if root.is_symlink() or not root.is_dir() or getattr(root.lstat(),'st_file_attributes',0)&0x400:
             raise ValueError('本地协作状态目录异常')
     ident=_guard_path(root/'node.json')
     if not ident.exists():
+        _board_check(not readonly,'本机没有既有节点')
         try:write(ident,{'节点':secrets.token_hex(16)})
         except FileExistsError:pass
     node=read(ident)['节点']
@@ -3881,13 +3882,14 @@ def _auto_observation(path):
     return data
 
 
-def _auto_identity(a,bind=False):
+def _auto_identity(a,bind=False,*,inspect_only=False):
     """Pin one account, device, workspace and initialization event. Never store the raw UID."""
     check=_board_check
     work=Path(a.workspace)
     check(work.is_absolute() and work.is_dir() and work.resolve()==work and work!=Path(work.anchor)
           and not getattr(work.lstat(),'st_file_attributes',0)&0x400,'请指定实际工作目录的绝对路径')
-    root,node=_collab_home()
+    check(not (bind and inspect_only),'只读检查禁止绑定')
+    root,node=_collab_home(readonly=inspect_only)
     check(not work.is_relative_to(root),'协作状态目录不可作工作空间')
     local=_guard_path(root/('workspace-'+_fp(os.path.normcase(str(work)))+'.json'))
     old=read(local) if local.exists() else {}
@@ -3964,7 +3966,7 @@ def _auto_identity(a,bind=False):
     for path,value in pins:
         check(read(path)==value if _guard_path(path).exists() else bind,
               '账号、节点、工作空间或团队绑定冲突，禁止切换或覆盖')
-    _board_remember(table,rows)
+    if not inspect_only:_board_remember(table,rows)
     if bind:
         for path,value in pins:
             if not path.exists():
@@ -3983,7 +3985,10 @@ def auto_binding(a):
     """Produce a plan or check a client readback. This code never schedules a job."""
     if a.action=='bind':
         return {**_auto_identity(a,True),'状态':'已绑定本机'}
-    ident=auto_verified(a)
+    return _schedule_result(a,auto_verified(a))
+
+
+def _schedule_result(a,ident):
     name='低空政策巡检-'+_fp([ident['表标识'],ident['用户摘要'],ident['节点']])[:16]
     duties=('负责人兼采集，单计划先管理再采集。先核对在途写入，已启用多人协作时处理收件，再做已分配给本人的采集任务。'
             if ident['角色']=='负责人' else '仅采集本人已分配的任务，经协作收件投递，禁止直接改写总表。')
@@ -4853,6 +4858,228 @@ def auto_parser(sub):
 
 
 
+# Read-only operator checks never open a write journal, take a lease or record an incident.
+def _checkup_parser(sub):
+    p=sub.add_parser('checkup',help='离线自检、未登记接入检查或已绑定端只读联调')
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--offline',action='store_true')
+    group.add_argument('--guest',action='store_true')
+    for name in ('workspace','facts','sheet','schedule','history'):
+        p.add_argument('--'+name,type=Path)
+    for name in ('space-id','folder-id','table-id','tab-id','initial-id','task'):
+        p.add_argument('--'+name)
+    p.add_argument('--cadence',choices=['native','hourly','staggered'],default='hourly')
+
+
+def _checkup_offline():
+    import subprocess
+    with tempfile.TemporaryDirectory() as d:
+        commands=[('区划','catalog','verify'),('页面和附件','pagecheck','--selftest'),
+                  ('商机','opportunity','--selftest'),('项目关联','opportunity','linkage-demo','--out',str(Path(d)/'demo'))]
+        checks={}
+        for name,*args in commands:
+            try:
+                res=subprocess.run([sys.executable,'-IB','-X','utf8',str(Path(__file__).resolve()),*args],
+                                   cwd=d,capture_output=True,timeout=90)
+                _board_check(res.returncode==0 and isinstance(json.loads(res.stdout),dict),'自检未通过')
+                if name=='项目关联':
+                    for f in ('项目链.csv','存量跟踪.csv','关联缺口.csv'):
+                        _board_check((Path(d)/'demo'/f).stat().st_size>3,'缺少输出')
+                checks[name]='通过'
+            except (subprocess.TimeoutExpired,OSError,ValueError):
+                checks[name]='失败，单独运行该项诊断'
+        return dict(检查=checks,离线通过=all(x=='通过' for x in checks.values()),已连接客户端=False,
+                    说明='虚构数据与本地底册。未核实在线绑定、实际定时执行、现场附件或政策覆盖。')
+
+
+def _checkup_db(root,name,callback):
+    # Refuse journals and changing source files. Never create SQLite helper files in the live state.
+    import sqlite3
+    from contextlib import closing
+    db=root/name
+    def stamp():
+        _board_check(not any(_guard_path(Path(str(db)+x)).exists() for x in ('-journal','-wal','-shm')),
+                     '本机有事务，稍后重读')
+        s=_guard_path(db).stat()
+        return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
+    before=stamp()
+    try:
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro&immutable=1',uri=True,timeout=0)) as con:
+            con.execute('PRAGMA trusted_schema=OFF')
+            con.execute('PRAGMA query_only=ON')
+            result=callback(con)
+    except sqlite3.Error as e:
+        raise ValueError('本机记录暂不可核对') from e
+    _board_check(stamp()==before,'本机有并行进展，稍后重读')
+    return result
+
+
+def _checkup_history(path,plan):
+    result={'已见定时触发':None,'已见定时成功':None,'说明':'本轮未提供运行记录'}
+    if not path:return result
+    data=_auto_observation(path)
+    end=_board_deadline(data['读取时间'].replace('Z','+00:00'))
+    ids=plan['任务标识列表']
+    records=data.get('运行记录')
+    _board_check(isinstance(records,list) and len(records)<=10000 and
+                 all(isinstance(r,dict) and r.get('任务标识') in ids for r in records),'运行记录来源不匹配')
+    seen=set();triggered=[];manual=unknown=0
+    for r in records:
+        token=r.get('运行标识')
+        _board_check(present(token) and token not in seen,'无运行标识或记录重复')
+        seen.add(token)
+        start=_board_deadline(r['开始时间'].replace('Z','+00:00'))
+        _board_check(start<=end and start<=_board_time(),'运行时间超前')
+        if r.get('触发来源')=='手动':
+            manual+=1
+        elif r.get('触发来源')!='定时':
+            unknown+=1
+        else:
+            state=r.get('状态')
+            _board_check(state in ('执行中','成功','失败','取消','未知'),'运行状态不明')
+            if state in ('成功','失败','取消'):
+                finish=_board_deadline(r['结束时间'].replace('Z','+00:00'))
+                _board_check(start<=finish<=end and finish<=_board_time(),'运行结束时间不符')
+            triggered.append((start,state,r['任务标识']))
+    result.update(已见定时触发=bool(triggered),已见定时成功=any(t[1]=='成功' for t in triggered),
+                  手动次数=manual,来源不明次数=unknown,定时次数=len(triggered),
+                  有定时记录的计划数=len({t[2] for t in triggered}),预期计划数=len(ids),
+                  说明='仅统计提供的客户端记录。手动和来源不明不计定时，运行成功不证明任务提交。')
+    if triggered:
+        latest=max(triggered,key=lambda x:x[0])
+        result.update(最近定时开始=latest[0].isoformat(),最近定时状态=latest[1])
+    return result
+
+
+def _checkup_pin(a,rows,obs):
+    ids={k:getattr(a,attr) for k,attr in [('表标识','table_id'),('空间标识','space_id'),
+                                         ('根目录标识','folder_id'),('子表标识','tab_id')]}
+    _board_check(all(present(v) and v==obs.get(k) for k,v in ids.items())
+                 and obs.get('类型')=='在线CSV' and obs.get('完整') is True and obs.get('可读') is True,
+                 '请比对负责人提供的固定标识、权限与完整导出')
+    state=_board_state(rows,a.table_id)
+    base=state['配置']
+    _board_check(base['目标']==obs.get('目标') and all(base.get(k)==v for k,v in ids.items() if k!='子表标识')
+                 and base.get('子表标识',a.tab_id)==a.tab_id
+                 and a.initial_id==next(r['记录号'] for r in rows if r['类型']=='配置'),'初始化记录或团队位置不符')
+    drop=obs.get('收件目录标识')
+    ok=present(drop) and drop!=a.folder_id and obs.get('收件目录唯一') is True and obs.get('收件目录')==base['目标']+'/协作收件'
+    return dict(检查方式='仅检查接入条件',位置和初始化记录一致=True,唯一收件目录=ok,
+                客户端报告可归档=obs.get('可归档') is True,客户端报告可投递=obs.get('可投递') is True,
+                身份与登记='未核实，未绑定或登记任何身份',允许开工=False,允许直接写总表=False)
+
+
+def _checkup_progress(con,binding,job,rows):
+    scope=_auto_scope(binding)
+    now=int(_board_time().timestamp())
+    busy=bool(con.execute('SELECT 1 FROM runs WHERE scope=? AND until_at>?',(scope,now)).fetchone())
+    detail={'执行窗口占用':busy,'待回读事件':con.execute('SELECT count(*) FROM outbox WHERE scope=?',(scope,)).fetchone()[0]}
+    if busy:
+        detail['断点']='正在巡检，仅旁路读取，不核算变化中的批次'
+        return detail
+    if not job or job['执行端']!=binding['成员名'] or job['状态']!='执行中':
+        detail['断点']='无本人在办任务或任务已换手，不读取其他批次'
+        return detail
+    slot=_fp([scope,job['任务号'],job['轮次']])
+    saved=con.execute('SELECT path,scope,marks FROM checkpoints WHERE slot=?',(slot,)).fetchone()
+    if not saved:
+        detail['断点']='本机尚无此轮登记，保留原副本待核'
+        return detail
+    folder=Path(saved[0])
+    _batch_path(Path(binding['工作空间']),folder)
+    plan=read(_guard_path(folder/'plan.json'))
+    results=read(_guard_path(folder/'results.json'))
+    _board_check(saved[1]==plan['范围号']==results['范围号']==digest({k:v for k,v in plan.items() if k!='范围号'})
+                 and any(x['地区']==job['地区'] for x in plan['地区与检索组']),'登记批次与任务地区不符')
+    state=folder/'续查'
+    for file in (folder/'栏目任务.json',state/'任务进度.json',state/'待办队列.json',state/'异常记录.json'):
+        _board_check(_guard_path(file).is_file(),'断点文件不全')
+    proof=_guard_path(state/'团队查重.json')
+    if proof.exists():
+        known=read(proof)
+        heads={r['记录号'] for r in rows if r['类型']=='任务' and r['任务号']==job['任务号'] and r['轮次']==job['轮次']
+               and r['状态']=='执行中' and r['执行端']==binding['成员名']}
+        _board_check(known['领取记录'] in heads and known['范围号']==saved[1] and known['任务号']==job['任务号']
+                     and all(known[k]==binding[k] for k in ('节点','目标')),'团队查重记录属于其他任务或设备')
+    frozen,last=check_baseline(folder,plan)
+    visits=last['尝试记录']
+    marks={_fp([key,x]) for key,items in visits.items() for x in items}|{'journal'}
+    marks.update(_fp([key,val]) for key,val in last.get('栏目基线',{}).items())
+    _board_check(set(json.loads(saved[2]))<=marks,'断点历史不完整')
+    report=audit(plan,results,folder)
+    _board_check(last['快照号']==digest([report,frozen,visits]),'断点与本地结果未同步')
+    if visits:_batch_history(folder,job,plan,last,report,frozen)
+    q=read(state/'待办队列.json');alerts=read(state/'异常记录.json')
+    _board_check(all(o['快照号']==last['快照号'] and o['范围号']==saved[1] for o in (q,alerts))
+                 and len(q['可执行'])==last['可执行数'] and len(q['受限待核'])==last['受限待核数']
+                 and alerts.get('提示')==report['提示']
+                 and Counter(x['编号'] for x in q['可执行']+q['受限待核'])==Counter(x['编号'] for x in report['待办']),
+                 '待办、异常或快照不一致')
+    detail.update(断点='已核登记范围与本地快照',快照摘要=last['快照号'][:10],已留尝试数=sum(map(len,visits.values())),
+                  可执行数=last['可执行数'],受限待核数=last['受限待核数'])
+    return detail
+
+
+def _checkup(a):
+    if a.offline:
+        _board_check(not any((a.sheet,a.facts,a.workspace,a.task,a.schedule,a.history)),'离线自检不读取团队或本机绑定信息')
+        return _checkup_offline()
+    _board_check(a.sheet and a.facts,'请提供本轮总表快照和回读事实')
+    facts=_auto_observation(a.facts)
+    sheet=_guard_path(a.sheet)
+    rows=board_read(sheet)
+    _board_check(facts.get('总表摘要')==hashlib.sha256(sheet.read_bytes()).hexdigest(),'本轮摘要与总表不符')
+    if a.guest:
+        _board_check(not any((a.task,a.schedule,a.history,a.workspace)),'未登记模式仅查位置与权限')
+        return _checkup_pin(a,rows,facts)
+    _board_check(a.workspace and (not a.history or a.schedule),'请指定已绑定工作空间，运行记录需配套计划清单')
+    _board_check(not any((a.table_id,a.folder_id,a.space_id,a.tab_id,a.initial_id)),'已绑定端仅复用原绑定')
+    ident=_auto_identity(a,inspect_only=True)
+    root,node=_collab_home(readonly=True)
+    _board_check(node==ident['节点'] and rows==board_read(sheet) and _auto_observation(a.facts)==facts,
+                 '本机或总表快照已变化')
+    state=_board_state(rows,ident['表标识'])
+    tab=_fp(ident['表标识'])
+    seen=_checkup_db(root,'boards.sqlite3',lambda con:{x[0] for x in con.execute('SELECT rid FROM known WHERE tab=?',(tab,))})
+    _board_check(seen and seen<={r['记录号'] for r in rows},'缺历史基线或读取范围变小')
+    own=[x for x in state['现状'].values() if x['执行端']==ident['成员名'] and x['状态']=='执行中']
+    job=state['现状'].get(a.task) if a.task else own[0] if len(own)==1 else None
+    _board_check(not job or ident['角色']=='负责人' or job['执行端']==ident['成员名'],'成员只核对分配给自己的任务')
+    result=dict(检查方式='已绑定端只读比对',角色=ident['角色'],多人协作=ident['多人协作'],本人已登记=ident['已登记'],
+                总表数据行=len(rows),待发布数=len(state['待发']),索引记录数=len(state['索引头']),
+                本人在办数=len(own),任务状态=job['状态'] if job else '未匹配或需指定具体任务',
+                总表已更改=False,允许开工=False,允许直接写总表=False,定时计划='未提供清单',运行记录='未核实')
+    if job:
+        result.update(任务头摘要=job['记录号'][:10],轮次=job['轮次'],本人任务=job['执行端']==ident['成员名'])
+        if job['状态']=='执行中':
+            result['租期']='已到期，须按原流程重新核权' if _board_deadline(job['期限'])<=_board_time() else '期限内'
+    if (root/'automation.sqlite3').exists():
+        try:
+            result['本机巡检']=_checkup_db(root,'automation.sqlite3',lambda con:_checkup_progress(con,ident,job,rows))
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,OSError,RecursionError):
+            result['本机巡检']={'断点':'未通过或正在变化，请核实原登记、断点三表及证据，禁止自动重建'}
+    else:result['本机巡检']={'断点':'本机无巡检日志'}
+    if ident['角色']=='负责人' and (root/'board-writer.sqlite3').exists():
+        def writer(con):
+            prev=con.execute('SELECT size,content FROM baseline WHERE tab=?',(tab,)).fetchone()
+            _board_check(not prev or (len(rows)>=prev[0] and _fp(rows[:prev[0]])==prev[1]),'历史顺序或内容不符')
+            return con.execute("SELECT count(*) FROM attempts WHERE tab=? AND state='pending'",(tab,)).fetchone()[0]
+        result['待确认写入数']=_checkup_db(root,'board-writer.sqlite3',writer)
+    if a.schedule:
+        try:
+            plan=_schedule_result(argparse.Namespace(action='scheduled',cadence=a.cadence,schedule=a.schedule),ident)
+            result['定时计划']={k:plan[k] for k in ('状态','模式','周期分钟','下次运行时间')}
+        except (ValueError,OSError,TypeError,AttributeError,KeyError):
+            result['定时计划']='清单、启用、提示词、时间或周期不符。保留原计划，不自动补建'
+        else:
+            try:result['运行记录']=_checkup_history(a.history,plan)
+            except (ValueError,OSError,TypeError,AttributeError,KeyError):
+                result['运行记录']='记录不完整、冲突或时点不符，未确认真实定时触发'
+    _board_check(_auto_observation(a.facts)==facts and board_read(sheet)==rows and
+                 hashlib.sha256(sheet.read_bytes()).hexdigest()==facts['总表摘要'],'核对期间快照已变化，请重新回读')
+    return result
+
+
 def main():
     par=argparse.ArgumentParser(description=__doc__)
     sub=par.add_subparsers(dest='cmd',required=True)
@@ -4890,6 +5117,7 @@ def main():
     auto_parser(sub)
     _guide_parser(sub)
     _catalog_parser(sub)
+    _checkup_parser(sub)
     incident=sub.add_parser('incident')
     for k in ('workspace','data'):incident.add_argument('--'+k,type=Path,required=True)
     for k in ('task','head'):incident.add_argument('--'+k)
@@ -4901,6 +5129,9 @@ def main():
         elif a.cmd=='plan':info=plan(a)
         elif a.cmd=='replay':info=replay(a)
         elif a.cmd=='fork':info=fork_batch(a.folder,a.out)
+        elif a.cmd=='checkup':
+            info=_checkup(a)
+            if a.offline and not info['离线通过']:code=3
         elif a.cmd=='catalog':info=_catalog_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
         elif a.cmd=='board':info=board_run(a)
@@ -4923,11 +5154,20 @@ def main():
         print(json.dumps(info,ensure_ascii=False,indent=2))
         return code
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
+        if a.cmd=='checkup':
+            par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
         _capture_error(a,e)
         par.error(str(e))
 if __name__=='__main__':
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8',errors='replace')
+    if sys.argv[1:2]==['pagecheck']:
+        del sys.argv[1]
+        # bundle:pagecheck:start
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('pagecheck.py')),run_name='__main__')
+        # bundle:pagecheck:end
+        sys.exit(0)
     if sys.argv[1:2]==['opportunity']:
         del sys.argv[1]
         # bundle:opportunity:start

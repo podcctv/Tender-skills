@@ -163,7 +163,7 @@ def op_read(source):
     op_assert(any(k in data for k in ('项目事件','资金批次','条款')), '未找到可识别的原批次数据')
     return root, data
 
-OP_FLAGS = ('原文已核','主体已核','范围已核','主体官网已核','资格符合','适配已核','续签已排查')
+OP_FLAGS = ('原文已核','主体已核','范围已核','主体官网已核','资格符合','适配已核','续签已排查','关联已核')
 
 def op_link(raw):
     try:
@@ -255,7 +255,7 @@ def op_events(root, data, day):
         if stage == '未知' or (kind == '项目' and stage in ('资金','申报','兑现')):
             issues.append('核实事件阶段')
         is_fund = kind == '资金'
-        project = op_val(row,'项目号') if not is_fund else op_val(row,'批次号')
+        project = op_val(row,'项目号','采购编号') if not is_fund else op_val(row,'批次号')
         lot = op_val(row,'标包') if not is_fund else op_val(row,'对象')
         rnd = op_val(row,'轮次') if not is_fund else op_val(row,'批次')
         if kind == '条款':
@@ -293,6 +293,15 @@ def op_events(root, data, day):
                       标题=op_val(doc,'标题'),原文链接=url,原件定位=op_val(doc,'原件定位'),
                       附件号=aid,附件定位=op_val(att,'定位'),位置=op_val(cl,'位置'),
                       摘要值=op_val(att if aid else doc,'摘要值'),待核=list(dict.fromkeys(issues)))
+        if kind == '项目':
+            source.update(项目号=op_val(row,'项目号'),标包=lot,轮次=rnd,
+                          编号域=(urlsplit(url).hostname or '').lower(),来源平台=op_val(row,'来源平台'),
+                          上游事件号=op_val(row,'上游事件号'),上游项目号=op_val(row,'上游项目号'),
+                          上游采购编号=op_val(row,'上游采购编号'),关联条款号=op_val(row,'关联条款号'),
+                          关联判定='本域编号',供应商=op_val(row,'供应商','中标供应商','成交供应商','成交方'),
+                          合同编号=op_val(row,'合同编号'),履约范围=op_val(row,'履约范围','服务范围'),
+                          合同开始=op_val(row,'合同开始'),合同截止=op_val(row,'合同截止'),
+                          续签结果=op_val(row,'续签结果'),续签已排查=row.get('续签已排查') is True)
         # 只展示原报数值与单位，既不折算，也不从母项目向标包分摊金额。
         if op_val(row,'金额'):
             source.update(金额=op_val(row,'金额'),单位=op_val(row,'单位'),
@@ -307,6 +316,116 @@ def op_events(root, data, day):
 OP_FINAL = {'成交','合同','关闭','兑现'}
 OP_NO_BID = ('单一来源','直接采购','内部采购','协议供货','定点采购','非公开招标')
 OP_OPEN = ('公开招标','竞争性磋商','竞争性谈判','询价','公开询价','公开比选','公开遴选')
+
+OP_WIDE = {'项目整体','全项目','所有标包','全部','整项'}
+OP_MOVED = {'已续签','已延期','已有新成交','已重新采购','已终止'}
+
+def op_phase(e):
+    return OP_STAGE.get(e['source']['更正后阶段'],'未知') if e['stage']=='变更' else e['stage']
+
+def op_project_network(rows):
+    """Resolve scoped identities first. A different identity needs a witnessed edge."""
+    projects = [e for e in rows if e['key'][0]=='项目']
+    by_event, numbers, assigned = {}, defaultdict(list), defaultdict(set)
+    issues, roots = defaultdict(set), {}
+    def root(k):
+        while roots[k]!=k:
+            roots[k]=roots[roots[k]]
+            k=roots[k]
+        return k
+    def hold(entities, problem):
+        for x in entities:
+            issues[x['key']].add(problem)
+    def base(e):
+        s=e['source']
+        return s['编号域'],s['来源平台'],e['actor'],e['area']
+    def scope(e):
+        return e['actor'],e['area'],e['lot'],e['rnd']
+    for e in projects:
+        s=e['source']
+        by_event[s['事件号']]=e
+        s['原线索号']='L'+op_hash(e['key'])[:20] if s['项目号'] else ''
+        for f in ('采购编号','项目号'):
+            if s[f]:numbers[f,s[f]].append(e)
+        if s['项目号'] and s['采购编号']:
+            assigned[base(e),s['项目号'],e['lot'],e['rnd']].add(s['采购编号'])
+    for e in projects:
+        s=e['source']
+        p=s['项目号']
+        codes=assigned[base(e),p,e['lot'],e['rnd']]
+        order=s['采购编号'] or (next(iter(codes)) if len(codes)==1 else '')
+        identity=('采购编号',order) if order else ('项目号',p)
+        if not all((s['编号域'],e['actor'],e['area'],e['project'])):
+            identity=('待核事件',s['事件号'])
+        e['key']=k=('项目',base(e)+identity,e['lot'],e['rnd'])
+        roots[k]=k
+    for e in sorted(projects,key=op_sort):
+        s=e['source']
+        sent=s['上游事件号']
+        correction=s['更正对象'] if e['stage']=='变更' else ''
+        event=sent or correction
+        references=[(f,s['上游'+f]) for f in ('采购编号','项目号') if s['上游'+f]]
+        if not (event or references):continue
+        # A same-key correction follows the existing version check in op_card.
+        parent=by_event.get(event)
+        if correction and not sent and not references and parent and parent['key']==e['key']:
+            continue
+        candidates=[parent] if parent else (numbers[references[0]] if references else [])
+        related=[x for x in candidates if x is not e and all(x['source'][f]==v for f,v in references)]
+        matched=[x for x in related if scope(x)==scope(e) and e['when'] and x['when'] and x['when']<e['when']]
+        targets={root(x['key']) for x in matched}
+        reason=''
+        if event and (not parent or (correction and sent and correction!=sent)):
+            reason='核对上游事件号与更正对象'
+        elif len(targets)!=1 or not all(scope(e)) or e['lot'] in OP_WIDE:
+            reason='上游不唯一或主体、实施地、标包、轮次、日期不符'
+        elif (not references or e['row'].get('关联已核') is not True or not s['关联条款号']
+              or s['关联条款号']!=s['条款号'] or any(not re.search(
+                  r'(?<![A-Za-z0-9_-])'+re.escape(v)+r'(?![A-Za-z0-9_-])',s['条款短摘']) for _,v in references)):
+            reason='补同条款中上游编号的明确引用、位置与复核标记'
+        elif s['待核'] or any(x['source']['待核'] for x in matched):
+            reason='补核上游或本件的原件、附件与身份'
+        if reason:
+            s['关联判定']='关联待核'
+            hold([e],reason)
+            # Never close another lot or round from a weak link. Freeze explicit targets
+            # and plausible same-scope predecessors until the ambiguity is resolved.
+            touched=[parent] if parent else []
+            for ref in references:
+                touched.extend(x for x in numbers[ref] if
+                    (not e['actor'] or e['actor']==x['actor']) and
+                    (not e['area'] or e['area']==x['area']) and
+                    (not e['lot'] or e['lot'] in OP_WIDE or e['lot']==x['lot']) and
+                    (not e['rnd'] or e['rnd']==x['rnd']))
+            hold(touched,'关联事件 '+s['事件号']+' 未确认，复核旧阶段')
+            continue
+        s['关联判定']='有据关联'
+        s['上游事件号']=max(matched,key=op_sort)['source']['事件号']
+        a,b=root(e['key']),root(matched[0]['key'])
+        if a!=b:roots[max(a,b)]=min(a,b)
+    # Repeated short identifiers across domains never constitute a relationship.
+    # Prevent stale active notices where an apparent later result cannot be assigned.
+    for (field,_),same in numbers.items():
+        indexes=defaultdict(list)
+        for e in same:indexes[scope(e)].append(e)
+        for scoped in indexes.values():
+            if len({root(x['key']) for x in scoped})<2:continue
+            if field=='项目号' and all(x['source']['采购编号'] for x in scoped):
+                # Distinct known procurements under a single programme are independent.
+                continue
+            hold(scoped,'异域同号或项目对应多个采购编号，补编号归属和明确关联')
+        for e in same:
+            unknown=not all(scope(e)) or not e['source']['编号域'] or e['lot'] in OP_WIDE
+            if unknown and e['stage'] in OP_FINAL|{'暂停','变更','结果待查','未知'}:
+                hold([x for x in same if x is not e and (not e['actor'] or x['actor']==e['actor'])
+                      and (not e['area'] or x['area']==e['area'])
+                      and (not e['lot'] or e['lot'] in OP_WIDE or e['lot']==x['lot'])
+                      and (not e['rnd'] or e['rnd']==x['rnd'])],
+                     '同号变动范围不明，核对原件和受影响标包')
+    result=defaultdict(set)
+    for k,errors in issues.items():result[root(k)].update(errors)
+    for e in projects:e['key']=root(e['key'])
+    return result
 
 def op_sort(e):
     return (e['when'] or date.min, e['stage'] in OP_FINAL, e['stage'] == '合同',
@@ -339,6 +458,16 @@ def op_queue(e, day, settings, reasons, problems):
     if stage in ('成交','合同'):
         reasons.append('本标段已有成交或履约证据')
         start = op_day(row.get('合同开始'))
+        renewal=op_val(row,'续签结果')
+        if renewal and row.get('续签已排查') is not True:
+            problems.append('续签结论缺复核标记')
+        if renewal in OP_MOVED:
+            reasons.append('发现后续状态，改查最新合同及其原件')
+            return '存量跟踪', raw_due
+        if renewal and renewal not in ('未续签','未见续签','未见后续'):
+            problems.append('核实续签和新轮状态')
+        if stage=='合同' and (op_val(row,'合同开始') and not start or start and due and start>=due):
+            problems.append('合同起止日无效或顺序冲突')
         if stage == '合同' and days is not None and 0 <= days <= window:
             if start and start <= day and start < due and row.get('续签已排查') is True:
                 reasons.append('合同有确切起止日且已核续签情况')
@@ -441,6 +570,14 @@ def op_card(events, day, cfg, external):
             problems.append('更正未明确关联同轮同标段原事件')
     elif '暂停' in prior and last['stage'] not in OP_FINAL:
         problems.append('核暂停后的正式恢复依据')
+    if kind=='项目':
+        terminal=[e['source'] for e in history if op_phase(e) in ('成交','合同')]
+        for field in ('供应商','合同编号','合同开始','合同截止'):
+            if len({s[field] for s in terminal if s[field]})>1:
+                problems.append('存量记录存在不同'+field+'，核实更正或独立合同')
+        if op_phase(last)=='合同' and last['source']['续签结果'] not in OP_MOVED and any(
+                x['续签结果'] in OP_MOVED for x in terminal[:-1]):
+            problems.append('有已续签、延期或新轮记录，核实当前合同')
     problems.extend(last['source']['待核'])
     queue, due = op_queue(last, day, cfg, reasons, problems)
     row = last['row']
@@ -479,6 +616,7 @@ def op_card(events, day, cfg, external):
 
 def op_analyze(root, data, day, cfg):
     rows, future = op_events(root, data, day)
+    alerts = op_project_network(rows)
     groups, shared = defaultdict(list), defaultdict(set)
     for e in rows:
         groups[e['key']].append(e)
@@ -486,12 +624,16 @@ def op_analyze(root, data, day, cfg):
             if not e['lot'] or e['lot'] in ('项目整体','全项目','所有标包','全部','整项') or not e['rnd']:
                 shared[e['key'][:2]].add(e['key'])
     latest = defaultdict(dict)
+    original=defaultdict(set)
     for key, events in groups.items():
+        if key[0]=='项目':
+            for e in events:
+                original[e['source']['原线索号']].add(key)
         latest[key[:3]][key[-1]] = max(e['when'] or date.max for e in events)
     cards = []
     for key, events in groups.items():
-        external = []
-        if shared[key[:2]] - {key}:
+        external = sorted(alerts[key])
+        if any(k!=key and (not k[-1] or not key[-1] or key[-1]==k[-1]) for k in shared[key[:2]]):
             external.append('存在整项或范围不明的变动，核对受影响标包与轮次')
         rounds = latest[key[:3]]
         if any(other != key[-1] and when >= rounds[key[-1]] for other,when in rounds.items()):
@@ -499,16 +641,70 @@ def op_analyze(root, data, day, cfg):
             if candidate['处理队列'] in OP_ACTIVE:
                 external.append('同一标包存在其他新轮次或同日记录，先核旧轮状态')
         card = op_card(events,day,cfg,external)
+        if key[0]=='项目':
+            ids={e['source']['原线索号'] for e in events}
+            if len(ids)==1 and '' not in ids and len(original[next(iter(ids))])==1:
+                card['线索号']=next(iter(ids))
         cards.append(card)
+    for card in cards:
+        if card['来源表']=='项目':
+            card['存量']=op_stock(card,day)
     rank = {k:i for i,k in enumerate(OP_NEXT)}
     cards.sort(key=lambda c:(rank[c['处理队列']], -(c['同队列评分'] or 0), c['线索号']))
     return dict(基准日=day.isoformat(),范围号=op_val(data,'范围号'),虚构示例=data.get('虚构示例') is True,
                 规则摘要=op_hash(cfg),输入摘要=op_hash(data),线索数=len(cards),未来事件=future,
                 待研判数=sum(c['处理队列'] in OP_ACTIVE for c in cards),补查数=sum(bool(c['待核']) for c in cards),
                 队列计数=dict(Counter(c['处理队列'] for c in cards)),线索=cards,
+                项目链数=sum(c['来源表']=='项目' for c in cards),
+                存量数=sum(bool(c.get('存量')) for c in cards),
+                关联缺口数=sum(c['来源表']=='项目' and bool(c['待核'] or c['存量'].get('存量待补')) for c in cards),
                 说明='仅作离线研判。分数限同队列内排序，不代表成交概率。原报金额只在各事件中展示，不跨口径合计。')
 
+def op_stock(card, day):
+    if card['处理队列'] not in ('存量跟踪','续采复查'):return {}
+    def phase(s):
+        return OP_STAGE.get(s['更正后阶段'] if OP_STAGE.get(s['阶段'])=='变更' else s['阶段'])
+    records=[s for s in card['证据链'] if not s['待核'] and phase(s) in ('成交','合同')]
+    item={}
+    for field in ('供应商','合同编号','履约范围','合同开始','合同截止','续签结果'):
+        source=next((s for s in reversed(records) if s[field] and
+                     (field in ('供应商','履约范围') or phase(s)=='合同')),None)
+        item[field]=source[field] if source else ''
+        item[field+'事件']=source['事件号'] if source else ''
+    start,end=op_day(item['合同开始']),op_day(item['合同截止'])
+    item['存量待补']=['核'+k for k in ('供应商','合同编号','履约范围','合同开始','合同截止','续签结果') if not item[k]]
+    if item['续签结果'] in OP_MOVED:
+        item['合同时间']='后续状态已变化，查新依据'
+    elif not start or not end or start>=end:
+        item['合同时间']='期限待核'
+    else:
+        item['合同时间']='约定期限前' if day<start else '约定期限内' if day<=end else '约定期已过，查后续'
+        item['距约定截止天数']=(end-day).days
+    return item
+
+def op_export_projects(report,target):
+    common='线索号 地区 主体 标包或对象 轮次或批次 处理队列'.split()
+    fields='事件号 原线索号 阶段 日期 项目号 采购编号 编号域 来源平台 关联判定 上游事件号 上游项目号 上游采购编号 关联条款号 更正对象 更正后阶段 供应商 合同编号 履约范围 合同开始 合同截止 续签结果 金额 单位 金额性质 版本号 条款号 原文链接 位置 摘要值 待核'.split()
+    stock='名称 供应商 供应商事件 合同编号 合同编号事件 履约范围 履约范围事件 合同开始 合同开始事件 合同截止 合同截止事件 合同时间 距约定截止天数 续签结果 续签结果事件 存量待补'.split()
+    for title,keys in [('项目链',fields),('存量跟踪',stock),('关联缺口','名称 事件号 关联待核 证据事件'.split())]:
+        with (target/(title+'.csv')).open('x',encoding='utf-8-sig',newline='') as f:
+            writer=csv.writer(f)
+            cols=common+keys+['跟进人','复查日','下一步','基准日','虚构示例']
+            writer.writerow(cols)
+            for c in report['线索']:
+                if c['来源表']!='项目':continue
+                extra=c['存量']
+                gaps=c['待核']+extra.get('存量待补',[])
+                if title=='项目链':rows=c['证据链']
+                elif title=='存量跟踪':rows=[extra] if extra else []
+                else:rows=[dict(关联待核=gaps,证据事件=[s['事件号'] for s in c['证据链']])] if gaps else []
+                for item in rows:
+                    record={**c,**item,'基准日':report['基准日'],'虚构示例':'是' if report['虚构示例'] else '否'}
+                    writer.writerow([op_batch.csvval('、'.join(v) if isinstance(v,list) else v)
+                                     for k in cols for v in [record.get(k)]])
+
 def op_export(report, target):
+    op_export_projects(report,target)
     op_batch.write(target/'商机研判.json',report)
     top = ['线索号','地区','名称','主体','处理队列','同队列评分','候选信号','产品方向','阶段',
            '参考日期','下一步','待核','判断依据','跟进人','复查日','项目号','标包或对象','轮次或批次']
@@ -526,10 +722,10 @@ def op_export(report, target):
                 writer.writerow([op_batch.csvval('、'.join(v) if isinstance(v,list) else v)
                                  for k in fields+common for v in [row.get(k)]])
 
-def op_example(folder):
+def op_example(folder,linkage=False):
     data = {'虚构示例': True, '范围号': 'offline-example', '项目事件': [], '资金批次': [], '条款': [], '文件版本': []}
     (folder/'evidence').mkdir(parents=True)
-    def add(ident, name, stage, title, when='2030-02-01', lot='包一', pid=None, qty=None, **extra):
+    def add(ident, name, stage, title, when='2030-02-01', lot='包一', pid=None, qty=None, host='demo', **extra):
         row = dict(条款号='C'+ident, 日期=when, 阶段=stage, 核验日='2030-02-02', 复核人='虚构复核员',
                    主体已核=True, 范围已核=True, 原文已核=True, **extra)
         if stage == '申报':
@@ -544,10 +740,29 @@ def op_example(folder):
         rel = 'evidence/'+ident+'.txt'
         (folder/rel).write_bytes(txt.encode())
         data['文件版本'].append(dict(版本号='V'+ident,标题=name+'（虚构）',正文='完整',
-            原文链接='https://demo.example.invalid/'+ident,主体官网已核=True,地区='示例省/演示市',
+            原文链接='https://'+host+'.example.invalid/'+ident,主体官网已核=True,地区='示例省/演示市',
             制发机关='示例市演示单位',状态='现行有效',应取附件数=0,公布=when,原件定位='第1段',
             原件路径=rel,摘要值=hashlib.sha256(txt.encode()).hexdigest(),大小=len(txt.encode())))
         data['条款'].append(dict(条款号='C'+ident,版本号='V'+ident,位置='第1段',原文短摘=title))
+    if linkage:
+        name='虚构市政务无人机巡检'
+        add('L1',name,'采购意向','拟建设自动机场',when='2030-01-02',pid='YX-01',host='budget')
+        add('L2',name,'采购公告','承接采购意向 YX-01 的机巢项目',when='2030-01-09',pid='T-02',
+            采购编号='CG-02',上游项目号='YX-01',上游事件号='L1',关联条款号='CL2',关联已核=True,
+            资格符合=True,采购方式='公开招标',截止日='2030-01-20')
+        add('L3',name,'成交','机巢成交',when='2030-01-22',pid='J-03',采购编号='CG-02',
+            供应商='虚构甲公司',qty=60,金额性质='成交额')
+        add('L4',name,'合同','依据采购编号 CG-02 签订机巢运维合同',pid='H-04',host='contracts',
+            上游采购编号='CG-02',上游事件号='L3',关联条款号='CL4',关联已核=True,供应商='虚构甲公司',
+            合同编号='HT-04',履约范围='机巢维护与飞行保障',合同开始='2030-02-01',合同截止='2030-03-10',
+            续签已排查=True,续签结果='未见后续')
+        add('L5',name,'采购公告','另购智能巡检算法',pid='T-02',采购编号='CG-02',lot='包二',
+            资格符合=True,采购方式='公开招标',截止日='2030-02-16')
+        add('L6',name,'采购公告','拟采购指挥调度平台',pid='T-06',采购编号='CG-06',when='2030-01-28',
+            资格符合=True,采购方式='公开招标',截止日='2030-02-20')
+        add('L7',name,'成交','指挥调度平台成交待核',pid='J-07',上游采购编号='CG-06',host='other')
+        op_batch.write(folder/'results.json',data)
+        return data
     add('01','甲市无人机共用','年度计划','新建自动机场并向区县推广',lot='项目整体',
         qty=2000,金额性质='总投资',适配已核=True)
     add('02','甲市无人机共用','采购公告','机巢采购',lot='云资源',pid='P01',when='2030-01-15',
@@ -580,6 +795,10 @@ def op_selftest():
         op_assert(len(set(s for c in cards.values() for s in c['候选信号'])) == 5, '业务信号异常')
         (root/'evidence/05.txt').write_bytes(b'edited')
         op_assert(scan()['05']['处理队列']=='补查', '摘要变化未被拦截')
+        trial=root/'links'
+        linked=op_analyze(trial,op_example(trial,True),date(2030,2,2),OP_RULES)
+        op_assert(linked['队列计数']=={'续采复查':1,'投标评估':1,'补查':2}
+                  and linked['存量数']==1 and linked['项目链数']==4,'关联演练不符')
         return {'状态':'通过','虚构示例':True,'事件':10,'线索':len(cards),'说明':'未联网、未验证实际项目'}
 
 def op_main():
@@ -590,6 +809,7 @@ def op_main():
     rule.add_argument('--out',type=Path)
     demo = sub.add_parser('demo')
     demo.add_argument('--out',type=Path,required=True)
+    sub.add_parser('linkage-demo').add_argument('--out',type=Path,required=True)
     scan = sub.add_parser('scan')
     scan.add_argument('source',type=Path)
     scan.add_argument('--as-of',required=True)
@@ -600,7 +820,7 @@ def op_main():
         if args.selftest and args.operation is None:
             answer = op_selftest()
         elif args.selftest or args.operation is None:
-            p.error('选择 scan、demo、rules 或单独运行 --selftest')
+            p.error('选择 scan、demo、linkage-demo、rules 或单独运行 --selftest')
         elif args.operation == 'rules':
             if args.out:
                 op_batch.write(args.out, OP_RULES)
@@ -608,10 +828,10 @@ def op_main():
             else:
                 answer = OP_RULES
         else:
-            if args.operation == 'demo':
+            if args.operation in ('demo','linkage-demo'):
                 args.out.mkdir(parents=True)
                 root, day, cfg = args.out/'示例批次', date(2030,2,2), OP_RULES
-                data = op_example(root)
+                data = op_example(root,args.operation=='linkage-demo')
             else:
                 day = op_day(args.as_of)
                 op_assert(day,'基准日须为 YYYY-MM-DD')

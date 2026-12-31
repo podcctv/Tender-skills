@@ -10,6 +10,8 @@ Version 1.5.0 can resume an expired assignment on the next successful poll after
 
 Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
+Version 1.9.0 adds a read-only operator check, review of saved browser pages and attachments, and evidence-linked procurement and contract follow-up. The check does not claim work or change the original schedule.
+
 Version 1.8.0 adds dated administrative catalogs, a candidate source guide for all 102 Zhejiang jurisdictions, independent sample audits and evidence-based opportunity screening. No remote writes or enrollment occur during local planning.
 
 Version 1.7.1 archives issuing regions in a single hierarchy rooted at 国家. Existing receipts retain their original paths. Only an authorized owner can reconcile a move after all clients have upgraded.
