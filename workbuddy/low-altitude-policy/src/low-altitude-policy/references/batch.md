@@ -426,3 +426,35 @@ python -I -B scripts/batch.py guide scan --url https://www.gov.cn/ --html 本地
 4. 超时、进程中断或回执丢失时，从原 D 或 P 恢复，先查原表，已写则走 `confirm`。仅在明确查证原操作已终止且没有在途写入后，重读全表、已用范围和目标空行，读取时间须晚于首次准备。确认原表未变且无本条后才可 `resolve --stopped`。旧许可随即失效。原请求仍有效时，先在解锁后重新实测，再重新审核、执行 `prepare`。不得凭旧快照或旧许可重发。结果未明、历史改动或部分写入时保留现场，禁止清锁重发。
 
 脚本仅做本机校验。SQLite 在途记录可约束同一负责人设备和系统账户下的并发进程，无法阻止其他设备直接改表。切勿同步或删除本机状态库来切换设备。
+
+## 区划底册、检索导航和分层复核
+
+先核地区和时间，再查索引、分配工作。下列命令只读本地底册、输入快照和指定批次。所有输出使用新目录，不改总表、计划、验收历史与原件。源码版的商机说明另见同目录 opportunity.md，发行版已合入本文。
+
+### 版本与归档
+
+- 年份取 2023、2024、2025 年末或 2026 补录版。默认 2026 为 2025 年末整理版加新疆两项已核变更，未取得 2026 全年正式名录。省地县各级内地节点由 31、333、2845 变为 31、333、2847。香港、澳门、台湾单列省级，省市县细目不纳入内地分母。国家内部根号 000000 不作正式代码。保留代码为文本。
+- [历史整理来源](https://github.com/yescallop/areacodes/tree/325ae56384fd00cb7debd1889e6118449d11e66b)采用 CC0 1.0，按有效年度取代号、名称、上级和级别。内地 2025 年末 3209 个节点逐条对照另一公开整理件。两份整理可能同源，正式口径继续核对[民政部年度名录](https://dmfw.mca.gov.cn/XzqhVersionPublish.html)与批复。2024 增和康县、和安县。[重庆区划调整](https://mzj.cq.gov.cn/zwgk_218/zfxxgkml/tzgg/202512/t20251205_15215632.html)涉及两江新区、江北区和渝北区，实际辖域另查，历史记录不得整批映射到新代码。
+- 2026 年按新疆政府[岑岭县公告](https://www.xinjiang.gov.cn/xinjiang/tzgg/202603/285e5d25b8ad4eae8df6b0f0efe847f6.shtml)、[草湖市公告](https://www.xinjiang.gov.cn/xinjiang/tzgg/202604/3691350b13064945947d8f78933ccb3e.shtml)和[自治区民政厅截至 6 月的表](https://mzt.xinjiang.gov.cn/xjmzt/c112990/202607/d4e25e9ed58e4371a1798d6e623ffc3d.shtml)第 41、67 页补 653132 和 659013。公告日不直接代作政策适用日。
+- 同名地区须返回所有匹配项，按父级、发文机关和时点确定。原件归发文地，适用地、项目实施地和覆盖范围分别记。国家/浙江省/绍兴市/上虞区、国家/北京市/朝阳区、国家/湖北省/仙桃市均按已核父级归档。不补虚拟市级节点。功能区另建补充任务，东莞、中山、儋州、嘉峪关仍查市本级。路径通过不能证明某一天该地一定存在。
+- 逐年保存原快照，按新旧版做差异。候选文件为 UTF-8 CSV，首行 code,name,parent,level，名称全称，层级 1/2/3，省级父代码 000000。对照只检查结构、差异和省级缺失。出现撤销、更名或换上级时须核公告、适用日期和承接关系。先评审再发布新版本，禁止用候选表覆盖底册。
+
+### 离线运行
+
+    python -IB scripts/batch.py catalog verify
+    python -IB scripts/batch.py catalog lookup --year 2024 --name 江北区
+    python -IB scripts/batch.py catalog lookup --code 330604
+    python -IB scripts/batch.py catalog routes --code 330600 --group Q-E06
+    python -IB scripts/batch.py catalog diff --from-year 2024 --year 2025 --out 变更
+    python -IB scripts/batch.py catalog diff --from-year 2025 --candidate 后续年表.csv --out 候选差异
+    python -IB scripts/batch.py catalog export --out 全国
+    python -IB scripts/batch.py catalog export --code 330000 --out 浙江
+    python -IB scripts/batch.py catalog plan --code 330000 --preset base --start 2024-01-01 --as-of 2026-12-31 --each --out 浙江基础
+    python -IB scripts/batch.py catalog plan --code 330600 --preset sales --start 2026-01-01 --as-of 2026-12-31 --out 绍兴时效
+    python -IB scripts/batch.py catalog audit --sample 独立抽查.csv --out 抽查报告
+
+- 先指定查询时点与对应区划版。plan 默认按基准年份取对应版本，最晚为 2026 补录版。routes 为无总表的离线预览，浙江同类来源按专题优先加 5 分。跨年计划同时输出跨年复核表；历史变更范围另建分时段补查。2023 年前、2026 年未确认的变化及以后年度须另取基线。排查“全省”取省本级及所有下级，“本级”只用既有 plan --exact-region。辖区展开不含上级依据，国家级另核一次。
+- base 对应 8 个基础检索组加 X1、X2。sales 加强项目、奖补、采购和时效，14 组。full 为 50 个主题加 X1、X2。也可重复指定 --group 自选。按省分批，单批不超过一万组合。--each 按每个地区单独建批。每个批次的 plan.json、results.json 和栏目任务.json 沿用现有格式。各队列是备选视图。相同区划版、地区、检索组、时间窗和栏目只采一次，沿用同一证据。不同批次的 S 编号必须连同范围号使用。禁止把两份计划相加报进度。
+- 接入团队时传 --sheet 最新快照.csv --table-id 表标识。与总表同地区的草稿、在办和历史任务均暂缓，列入需比对已有任务.csv。核对区域别名、上下级重叠、范围、时点和索引后再选复用、续查、退补或关联补查。离线表不能锁定任务。未读实时总表、未获授权的计划不得直接派发。
+- 导航表采用原九列格式，内置国家与浙江公开入口，按条保留依据网址。浙江每个地区均列 11 类专题，其他类不抵扣专门业务核查。候选只用于发现，HTTP 成功不代表内容或范围通过。团队停用与版本优先，门户已停用时暂停本地自动补充，改查上级站群。依据页失效须重核主办方。用 guide preview 逐批看差异，负责人审核后才允许 guide stage。已在总表维护过的记录先导出最新基准版，不得直接用候选覆盖。
+- 抽查使用导出的分层抽查模板。每地区每版本一行，分层写地区层级、页面类型、文种等组合，版本键应能定位唯一版本，分别填应收、实收的“是”或“否”，只列两者并集。独立核对依据须能定位外部样本和复核记录，耗时填整数分钟。召回率按命中除以应收，准确率按命中除以实收，空分母留空。报告单列错漏，独立性、范围和证据须另验。只测入口不计算政策召回。

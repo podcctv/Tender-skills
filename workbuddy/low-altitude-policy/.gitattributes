@@ -3,3 +3,4 @@
 *.json text eol=lf
 *.zip binary
 LICENSE -text whitespace=cr-at-eol
+*.csv text eol=lf

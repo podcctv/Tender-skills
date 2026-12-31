@@ -826,6 +826,335 @@ def fork_batch(folder,out):
 
 
 # 只建立本机候选清单。实际上传需在客户端核对目标空间与回执。
+# bundle:data:start
+def _catalog_text(name):
+    return (REF/name).read_text(encoding='utf-8-sig')
+# bundle:data:end
+
+# The historical snapshots are exact inverse deltas from the frozen 2025-12-31 edition.
+from functools import lru_cache
+
+_CAT_ROOT='000000'
+_CAT_OUT={'710000','810000','820000'}
+_CAT_LVL=['国家级','省级','市级','县级']
+_CAT_BASE='Q-B02 Q-C01 Q-C04 Q-C06 Q-D03 Q-E01 Q-E02 Q-F01 X1 X2'.split()
+_CAT_SALES='Q-B03 Q-C07 Q-C08 Q-D01 Q-D02 Q-E03 Q-E04 Q-E05 Q-E06 Q-E07 Q-F02 Q-F03 X1 X2'.split()
+_CAT_GAPS=[
+    ('政府门户','门户','政府信息公开 政策文件 政府办发文'),
+    ('公报与原件','公报','政府公报 公报附件 通知 印发'),
+    ('效力时点','政策库','规范性文件 现行有效 清理目录 修改 废止'),
+    ('人大与规划','人大','决定 预算审查 工作报告 代表建议'),
+    ('建设与场景','交通','低空飞行 起降设施 机巢 场景清单'),
+    ('财政与采购','财政','预算 专项资金 政府采购意向 更正 结果公告 合同'),
+    ('项目投资','发改','重大建设项目 投资计划 项目审批'),
+    ('制造与通信','经信','产业链 无人机 低空智联网 5G-A 通感'),
+    ('科技专项','科技','科技计划 申报 指南 立项 验收'),
+    ('政务应用','数据','一网统飞 综合飞一次 政务航空 数据共享'),
+    ('多部门应用','其他','公安 消防 应急 水利 城管 自然资源 无人机 巡检')]
+
+
+def _catalog_parse(text):
+    import io
+    reader=csv.reader(io.StringIO(text),strict=True)
+    _board_check(next(reader,None)==['code','name','parent','level'],'底册应有 code,name,parent,level 四列')
+    data={}
+    for row in reader:
+        _board_check(len(row)==4,'底册列数错误')
+        code,name,parent,level=row
+        _board_check(code not in data and code!=_CAT_ROOT and re.fullmatch('[0-9]{6}',code) and
+                     re.fullmatch('[0-9]{6}',parent) and re.fullmatch(r'[\u3400-\u9fff·（）]{1,48}',name)
+                     and level in ('1','2','3'),'区划代码重复或字段不合规 '+code[:6])
+        data[code]=(name,parent,int(level))
+    _board_check(data,'底册为空')
+    return data
+
+
+def _catalog_paths(data):
+    paths={_CAT_ROOT:'国家'}
+    for code,(name,parent,level) in sorted(data.items(),key=lambda i:i[1][2]):
+        _board_check(parent in paths and ((level==1 and parent==_CAT_ROOT and code.endswith('0000'))
+                     or (level==2 and parent==code[:2]+'0000' and code.endswith('00') and data[parent][2]==1)
+                     or (level==3 and not code.endswith('00') and parent in (code[:2]+'0000',code[:4]+'00')
+                         and parent!=_CAT_ROOT and data[parent][2] in (1,2))),'区划层级或父级错误 '+code)
+        _board_check(not (level==3 and data[parent][2]==1 and code[:4]+'00' in data
+                          and parent!=code[:4]+'00'),'不得跳过已存在的地级父节点 '+code)
+        paths[code]=(paths[parent]+'/' if level>1 else '')+name
+    _board_check(len(set(paths.values()))==len(paths),'同一路径有多个代码')
+    return paths
+
+
+@lru_cache(maxsize=4)
+def _catalog(year):
+    _board_check(year in range(2023,2027),'仅支持 2023—2025 年末和 2026 已核增量')
+    raw=_catalog_text('areas.csv')
+    _board_check(hashlib.sha256(raw.encode()).hexdigest()=='4afe5e30c25f9d49c2a9e1933ecb9e82367936030b97270da21010d34a055f15','区划基线摘要变化')
+    data=_catalog_parse(raw)
+    if year<2025:
+        del data['500157']
+        data.update({'500105':('江北区','500000',3),'500112':('渝北区','500000',3)})
+    if year<2024:
+        for key in ('653228','653229'):del data[key]
+    if year==2026:
+        data.update({'653132':('岑岭县','653100',3),'659013':('草湖市','650000',3)})
+    paths=_catalog_paths(data)
+    return data,paths
+
+
+@lru_cache(maxsize=1)
+def _catalog_routes():
+    levels={};names=set()
+    for y in range(2023,2027):
+        data,paths=_catalog(y)
+        for code,(name,_,level) in data.items():
+            levels[paths[code]]=_CAT_LVL[level]
+            names.add(name)
+    return levels,names
+
+
+@lru_cache(maxsize=1)
+def _catalog_nav():
+    import io
+    fields=csv.DictReader(io.StringIO(_catalog_text('nav-zj.csv')),strict=True)
+    _board_check(fields.fieldnames==_GUIDE_FIELDS,'内置导航表头错误')
+    names={v for k,v in _catalog(2025)[1].items() if k.startswith('33')}
+    terms=_guide_terms()
+    index={};zones=set()
+    for item in fields:
+        key=_guide_validate(item,date.max)
+        _board_check(key not in index and key[0] in names|{'国家'} and key[1] in terms and
+                     item['状态']=='候选' and item['基准版']=='0' and not item['复核日期'],'内置导航仅限不重复的公开候选入口')
+        index[key]=item
+        if item['来源类别']=='门户' and key[1]=='通用':zones.add(key[0])
+    _board_check(len(names)==102 and not names-zones,'浙江门户候选缺失 '+str(sorted(names-zones)))
+    return index
+
+
+def _catalog_summary(year):
+    data,paths=_catalog(year)
+    sub=[c for c in data if c not in _CAT_OUT]
+    children={v[1] for v in data.values()}
+    return dict(区划版本='2025 年末加 2026 新疆两项已核增量，非全年名录' if year==2026 else str(year)+' 年末公开整理版',
+                省级=sum(data[c][2]==1 for c in sub),地级=sum(data[c][2]==2 for c in sub),
+                县级=sum(data[c][2]==3 for c in sub),内地节点=len(sub),单列省级=[paths[c] for c in sorted(_CAT_OUT)],
+                省直连县级含直辖市=sum(l==3 and data[p][2]==1 for n,p,l in data.values()),
+                无县级子节点=[paths[c] for c in sorted(data) if data[c][2]==2 and c not in children],
+                国家根为内部标识=_CAT_ROOT,版本指纹=digest(data))
+
+
+def _catalog_select(year,code):
+    data,paths=_catalog(year)
+    _board_check(code in paths,'地区代码不在所选版本中')
+    prefix=paths[code]+'/'
+    return [k for k in sorted(paths) if k==code or code==_CAT_ROOT or paths[k].startswith(prefix)]
+
+
+def _catalog_row(year,code):
+    data,paths=_catalog(year)
+    name,parent,level=data.get(code,('国家','',0))
+    return [code,name,parent,_CAT_LVL[level],paths[code],'国家'+('/'+paths[code] if level else ''),
+            '仅单列省级' if code in _CAT_OUT else '内部根' if not level else
+            '2026 新疆增量' if code in ('653132','659013') else str(min(year,2025))+' 年末',
+            '不排程' if code in _CAT_OUT else '未查']
+
+
+def _catalog_csv(path,headers,rows):
+    with path.open('x',encoding='utf-8-sig',newline='') as f:
+        w=csv.writer(f)
+        w.writerow(headers)
+        for line in rows:w.writerow([csvval(v) for v in line])
+
+
+def _catalog_export(a):
+    codes=_catalog_select(a.year,a.code)
+    paths=_catalog(a.year)[1]
+    nav=_catalog_nav()
+    zones={paths[k] for k in codes if k.startswith('33') or k==_CAT_ROOT}
+    chosen=[v for k,v in nav.items() if k[0] in zones]
+    a.out.mkdir(parents=True,exist_ok=False)
+    _catalog_csv(a.out/'分层抽查模板.csv',_SAMPLE_HEADER,[])
+    _catalog_csv(a.out/'行政区划底册.csv','代码 名称 父代码 层级 地区 归档相对目录 版本依据 采集状态'.split(),
+                 (_catalog_row(a.year,k) for k in codes))
+    _catalog_csv(a.out/'检索导航.csv',_GUIDE_FIELDS,([x[k] for k in _GUIDE_FIELDS] for x in chosen))
+    by=Counter((x['地区'],x['来源类别']) for x in chosen)
+    checks=[]
+    for code in codes:
+        path=paths[code]
+        if not code.startswith('33'):continue
+        for key,kind,terms in _CAT_GAPS:
+            n=by[path,kind] if kind!='其他' else 0
+            checks.append([code,path,key,kind,n,'候选待核' if n else '需发现或核实共用栏目',
+                           path.replace('/',' ')+' '+terms,'未查','逐词分查，核主办方、正文、附件与时点，留分页及边界证据'])
+    _catalog_csv(a.out/'浙江栏目核查.csv','代码 地区 专题 来源类别 候选行数 状态 备选检索词 进度 核验'.split(),checks)
+    return dict(全国口径=_catalog_summary(a.year),所选节点含根或单列=len(codes),候选导航行=len(chosen),
+                导航适用范围='国家和浙江。仅为当前查找历史文件的线索，不证明历史可用性',浙江专题核查项=len(checks),
+                缺专类入口=sum(x[4]==0 for x in checks),已查=0,允许自动发布=False)
+
+
+def _catalog_diff(a):
+    old,op=_catalog(a.from_year)
+    if a.candidate:
+        _board_check(a.candidate.is_file() and a.candidate.stat().st_size<=2**20,'候选底册须为 1 MiB 内的常规文件')
+        new=_catalog_parse(a.candidate.read_text(encoding='utf-8-sig'))
+        np=_catalog_paths(new)
+        _board_check({k for k,v in old.items() if v[2]==1}<={k for k,v in new.items() if v[2]==1},'全国候选底册缺省级节点')
+    else:
+        _board_check(a.year>a.from_year,'比较年份须晚于基线')
+        new,np=_catalog(a.year)
+    rows=[]
+    for k in sorted(set(old)|set(new)):
+        if old.get(k)==new.get(k) and op.get(k)==np.get(k):continue
+        kind='新增' if k not in old else '退出' if k not in new else '父级变更' if old[k][1]!=new[k][1] else '名称或路径变化'
+        rows.append([k,kind,op.get(k,''),np.get(k,''),'须查批复、公告和生效日，保留历史，不自动迁移'])
+    a.out.mkdir(parents=True,exist_ok=False)
+    _catalog_csv(a.out/'区划差异.csv','代码 差异 旧路径 新路径 处理要求'.split(),rows)
+    return dict(原版=_catalog_summary(a.from_year),对照='外部候选，结构通过不代表内容核实' if a.candidate else _catalog_summary(a.year),
+                对照指纹=digest(new),差异数=len(rows),类型=dict(Counter(i[1] for i in rows)),已更改底册=False)
+
+
+def _catalog_plan(a):
+    codes=_catalog_select(a.year,a.code)
+    paths=_catalog(a.year)[1]
+    terms=_guide_terms()
+    keys=a.group or {'base':_CAT_BASE,'sales':_CAT_SALES,'full':[k for k in terms if k!='通用']}[a.preset]
+    keys=sorted(set(keys)|{'X1','X2'})
+    _board_check('通用' not in keys and set(keys)<=terms.keys(),'检索组须为正式分组')
+    _board_check(iso(a.start) and iso(a.as_of) and iso(a.start)<=iso(a.as_of),'请核对时间范围')
+    _board_check(bool(a.table_id)==bool(a.sheet),'快照与表标识需同时指定')
+    occupied={}
+    if a.sheet:
+        state=_board_state(board_read(a.sheet),a.table_id)
+        for r in list(state['现状'].values())+list(state['待发'].values()):
+            occupied.setdefault(_region_path(r['地区']),[]).append(r['任务号'])
+    _board_check(a.code not in _CAT_OUT,'单列地区不纳入内地排程')
+    a.out.mkdir(parents=True,exist_ok=False)
+    delta=[]
+    for y in range(max(2024,iso(a.start).year),min(2026,iso(a.as_of).year)+1):
+        before,after=_catalog(y-1)[1],_catalog(y)[1]
+        for c in sorted(set(before)|set(after)):
+            if before.get(c)==after.get(c):continue
+            if a.code!=_CAT_ROOT and not any(paths[a.code]==v or v.startswith(paths[a.code]+'/')
+                                             for v in (before.get(c,''),after.get(c,''))):continue
+            delta.append([y,c,before.get(c,''),after.get(c,''),'核实生效边界，分时段补查旧称及新称'])
+    _catalog_csv(a.out/'跨年复核.csv','年度 代码 历史路径 新路径 下一步'.split(),delta)
+    skip=[];buckets={};done=[]
+    for c in codes:
+        if c in _CAT_OUT:continue
+        path=paths[c]
+        if path in occupied:
+            skip.append([c,path,'、'.join(sorted(occupied[path])),'按同地区保守保留，先核范围、断点、退补或关联补查'])
+            continue
+        buckets.setdefault(c if a.each else c[:2]+'0000',[]).append(c)
+    limit=10000//len(keys)
+    for prefix,bucket in buckets.items():
+        for offset in range(0,len(bucket),limit):
+            part=bucket[offset:offset+limit]
+            folder=prefix+'-'+str(1+offset//limit).zfill(2)
+            r=plan(argparse.Namespace(region=[paths[c] for c in part],group=keys,mode='topic',topic='低空经济政策与项目跟踪',
+                                      start=a.start,as_of=a.as_of,out=a.out/folder,exact_region=True))
+            for c in part:done.append([c,paths[c],folder,r['范围号'],len(keys),'未查','先核团队总表及原件索引'])
+    _catalog_csv(a.out/'排程.csv','代码 地区 批次 范围号 组合数 状态 下一步'.split(),done)
+    _catalog_csv(a.out/'需比对已有任务.csv','代码 地区 任务号 下一步'.split(),skip)
+    return dict(全国口径=_catalog_summary(a.year),检索组=keys,已比对本地总表快照=bool(a.sheet),同地区暂缓数=len(skip),区划变动待核=len(delta),
+                本次地区=len(done),批次=len(set(r[2] for r in done)),计划组合=len(keys)*len(done),
+                进度='仅离线排程，全部未查。历史跨年范围须另比对退出及变更地区。',已发布=0)
+
+
+_SAMPLE_HEADER='代码 分层 版本键 应收 实收 独立核对依据 复查分钟'.split()
+
+
+def _catalog_sample(a):
+    # Each record must be in the union of two independently established sets.
+    _board_check(a.sample.is_file() and a.sample.stat().st_size<=8*1024**2,'抽样表过大或不可读')
+    paths=_catalog(a.year)[1]
+    marked=set();groups={};errors=[]
+    with a.sample.open(encoding='utf-8-sig',newline='') as f:
+        r=csv.reader(f,strict=True)
+        _board_check(next(r,None)==_SAMPLE_HEADER,'抽查列应为 '+','.join(_SAMPLE_HEADER))
+        for line in r:
+            _board_check(len(line)==7,'抽查数据列数错误')
+            code,kind,key,positive,actual,source,cost=line
+            _board_check(code in paths and code not in _CAT_OUT and present(key) and present(kind)
+                         and (code,key) not in marked and present(source) and (positive,actual) in
+                         [('是','是'),('是','否'),('否','是')] and re.fullmatch('[0-9]{1,5}',cost),
+                         '抽查版本重复、缺证、分组错误或不属于样本并集')
+            marked.add((code,key))
+            for bucket in (None,(code,kind)):
+                count=groups.setdefault(bucket,Counter())
+                count['应收']+=positive=='是'
+                count['实收']+=actual=='是'
+                count['命中']+=actual==positive
+                count['分钟']+=int(cost)
+            if actual!=positive:errors.append([code,paths[code],kind,key,'漏检' if actual=='否' else '误收',source])
+    def metrics(group):
+        e,h,c=group['应收'],group['命中'],group['实收']
+        return dict(应收=e,实收=c,命中=h,漏检=e-h,误收=c-h,召回率=round(h/e,4) if e else None,
+                    准确率=round(h/c,4) if c else None,复查分钟=group['分钟'])
+    total=metrics(groups.pop(None,Counter()))
+    a.out.mkdir(parents=True,exist_ok=False)
+    _catalog_csv(a.out/'分层抽查.csv',['代码','地区','分层',*total],
+                 ([code,paths[code],kind,*metrics(group).values()] for (code,kind),group in sorted(groups.items())))
+    _catalog_csv(a.out/'错漏.csv','代码 地区 分层 版本键 类型 独立核对依据'.split(),errors)
+    return dict(样本合计=total,分层项数=len(groups),适用范围='仅为输入样本。独立性、原件和代表性需人工复核。无分母留空，不外推。')
+
+
+def _catalog_parser(sub):
+    p=sub.add_parser('catalog').add_subparsers(dest='action',required=True)
+    for action in ('verify','lookup','export','diff','plan','audit','routes'):
+        g=p.add_parser(action)
+        g.add_argument('--year',type=int,choices=range(2023,2027),default=2026)
+        if action in ('export','diff','plan','audit'):g.add_argument('--out',type=Path,required=True)
+        if action in ('export','plan'):g.add_argument('--code',default=_CAT_ROOT)
+        if action=='routes':
+            g.add_argument('--code',required=True)
+            g.add_argument('--group',action='append')
+        if action=='plan':g.set_defaults(year=None)
+        if action=='audit':g.add_argument('--sample',type=Path,required=True)
+        if action=='lookup':
+            choice=g.add_mutually_exclusive_group(required=True)
+            choice.add_argument('--code')
+            choice.add_argument('--name')
+        if action=='diff':
+            g.add_argument('--from-year',type=int,required=True)
+            g.add_argument('--candidate',type=Path)
+        if action=='plan':
+            g.add_argument('--group',action='append')
+            g.add_argument('--preset',choices=['base','sales','full'],default='base')
+            g.add_argument('--start',required=True)
+            g.add_argument('--as-of',required=True)
+            g.add_argument('--each',action='store_true')
+            g.add_argument('--sheet',type=Path)
+            g.add_argument('--table-id')
+
+
+def _catalog_run(a):
+    if a.action=='plan' and a.year is None:
+        _board_check(iso(a.as_of),'基准日格式错误')
+        a.year=min(iso(a.as_of).year,2026)
+    data,paths=_catalog(a.year)
+    if a.action=='routes':
+        _board_check(a.code in paths and a.code not in _CAT_OUT,'请核对地区号与年份')
+        result=_guide_plan(dict(导航={},索引头={},线索=[],现状={},异常明细={},导航头=''),
+                           paths[a.code],a.group or _CAT_BASE)
+        return dict(**result,依据='离线预览，不含团队停用记录。实际采集先按最新总表重新生成导航。')
+    if a.action=='lookup':
+        matches=([a.code] if a.code in paths else []) if a.code else [k for k in sorted(paths)
+                 if a.name in (_region_path(paths[k]),paths[k].split('/')[-1],'国家/'+paths[k])]
+        _board_check(matches,'未找到精确地区，请核对年份、全称或代码')
+        return dict(版本=_catalog_summary(a.year)['区划版本'],需按上级区分=len(matches)>1,
+                    匹配=[dict(zip('代码 名称 父代码 层级 地区 归档相对目录 版本依据 采集状态'.split(),_catalog_row(a.year,k))) for k in matches])
+    if a.action=='verify':
+        nav=_catalog_nav()
+        for year in range(2023,2027):
+            for code,(name,parent,level) in _catalog(year)[0].items():
+                path=_catalog(year)[1][code]
+                _board_check(_team_route({'发文层级':_CAT_LVL[level],'发文地区':path})=='国家/'+path,'路径不匹配 '+code)
+        return dict(口径=_catalog_summary(a.year),浙江地区=102,浙江导航行=sum(k[0]!='国家' for k in nav),
+                    国家导航行=sum(k[0]=='国家' for k in nav),已启用=0,已查=0,历史路径校验='通过')
+    info={'export':_catalog_export,'plan':_catalog_plan,'diff':_catalog_diff,'audit':_catalog_sample}[a.action](a)
+    write(a.out/'口径.json',info)
+    return info
+
+
 def _team_route(v,*,legacy=False):
     level = v.get('发文层级')
     areas = str(v.get('发文地区') or '').split('/')
@@ -839,6 +1168,14 @@ def _team_route(v,*,legacy=False):
         raise ValueError('发文地区须从省级全称开始')
     if direct and len(areas)>1 and areas[0]==areas[1]:
         areas.pop(1)
+    path='/'.join(areas)
+    levels,names=_catalog_routes()
+    if path in levels:
+        if level==levels[path] or (direct and len(areas)==1 and level=='市级'):
+            return '/'.join(([level] if legacy else ['国家'])+areas)
+        raise ValueError('发文层级与区划底册不匹配')
+    if not legacy and areas[-1] in names and areas[0] in levels:
+        raise ValueError('发文地区与区划父级不匹配，请核对历史路径')
     lengths = {'省级':(1,), '市级':(1,) if direct else (2,), '县级':(2,) if direct else (3,),
                '功能区':(2,3) if direct else (2,3,4)}
     if (not isinstance(level,str) or len(areas) not in lengths.get(level,()) or
@@ -1766,12 +2103,19 @@ def _guide_plan(state,area,groups):
     routes=[]
     for group in dict.fromkeys(groups):
         def sources(region):
-            entries={};stop=[]
+            entries={};stop=[];stop_portal=False
             for g in dict.fromkeys(['通用',group]):
                 for (zone,code,url),item in state['导航'].items():
                     if zone==region and code==g:
                         entries[url]=item
-                        if item['状态']=='停用':stop.append(url)
+                        if item['状态']=='停用':
+                            stop.append(url)
+                            if urlsplit(url).path=='/' and item['来源类别']=='门户':stop_portal=True
+            # A team stop, including an ancestor URL, wins over all local fallback routes.
+            if region.startswith('浙江省') and not stop_portal:
+                for g in dict.fromkeys([group,'通用']):
+                    for (zone,code,url),item in _catalog_nav().items():
+                        if zone==region and code==g:entries.setdefault(url,item)
             candidates=dict(seeds.get(region,{}))
             if region==area:
                 for url in sorted(roots):candidates.setdefault(url,'索引或线索')
@@ -1785,7 +2129,11 @@ def _guide_plan(state,area,groups):
                 p=x.get('优先级','P2')
                 good= wins[host] if area==region else 0
                 bad= failures[group,host] if area==region else 0
-                score=(50 if enabled else 0)+{'P0':12,'P1':6,'P2':0}[p]+4*min(5,good)-5*min(4,bad)
+                preferred={'Q-C':('数据','经信','交通'),'Q-D':('交通','数据'),'Q-B':('发改','交通','经信'),
+                           'Q-E':('财政','发改','科技'),'Q-F':('公报','政策库'),'Q-A':('公报','人大','政策库'),
+                           'X1':('公报','发改','人大'),'X2':('公报','政策库')}.get(group[:3],())
+                if group=='Q-E07':preferred=('人大',)
+                score=(50 if enabled else 0)+(5 if region.startswith('浙江省') and kind in preferred else 0)+{'P0':12,'P1':6,'P2':0}[p]+4*min(5,good)-5*min(4,bad)
                 choices.append(dict(入口=url,类别=kind,状态='启用' if enabled else '到期复核' if x.get('状态')=='启用' else '候选',
                                     优先级=p,已验收同站原件=good,近期同组失败=bad,排序分=score))
             return sorted(choices,key=lambda r:(-r['排序分'],r['入口']))
@@ -4541,6 +4889,7 @@ def main():
     board_parser(sub)
     auto_parser(sub)
     _guide_parser(sub)
+    _catalog_parser(sub)
     incident=sub.add_parser('incident')
     for k in ('workspace','data'):incident.add_argument('--'+k,type=Path,required=True)
     for k in ('task','head'):incident.add_argument('--'+k)
@@ -4552,6 +4901,7 @@ def main():
         elif a.cmd=='plan':info=plan(a)
         elif a.cmd=='replay':info=replay(a)
         elif a.cmd=='fork':info=fork_batch(a.folder,a.out)
+        elif a.cmd=='catalog':info=_catalog_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
         elif a.cmd=='board':info=board_run(a)
         elif a.cmd=='auto':info=auto_run(a)
@@ -4578,4 +4928,11 @@ def main():
 if __name__=='__main__':
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8',errors='replace')
+    if sys.argv[1:2]==['opportunity']:
+        del sys.argv[1]
+        # bundle:opportunity:start
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name('opportunity.py')),run_name='__main__')
+        # bundle:opportunity:end
+        sys.exit(0)
     sys.exit(main())

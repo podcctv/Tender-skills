@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,15 +20,35 @@ spec.loader.exec_module(u)
 def as_json(value):
     return (json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()
 
-def build():
+def packaged_sources():
+    # Previous updaters only accept the established archive paths. Bundle audited text
+    # assets and the CLI at build time without eval, runtime extraction or new dependencies.
+    additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
     names={p.relative_to(SRC).as_posix() for p in u.tree_paths(SRC) if p.is_file()}
-    u.require(names==u.PUBLIC,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')
+    u.require(names==u.PUBLIC|additions,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')
     docs={name:u.normalized((SRC/name).read_bytes()) for name in sorted(names)}
     for key,content in docs.items():
         text=content.decode('utf-8')
         u.require(not re.search(r'(?i)(/workspace/|/home/agent|[a-z]:\\users\\|gh[pousr]_[a-z0-9]{20,}|github_pat_|-----BEGIN [A-Z ]*PRIVATE KEY|https?://[^/\s]+:[^/\s]+@)',text), '请核对可能含本机资料的文件 '+key)
         if key.endswith('.py'):
             compile(text,key,'exec')
+    def insert(body,tag,replacement,indent=''):
+        left=indent+'# bundle:'+tag+':start'
+        right=indent+'# bundle:'+tag+':end'
+        u.require(body.count(left)==body.count(right)==1 and body.index(left)<body.index(right),'缺少唯一插入点')
+        return body.split(left)[0]+textwrap.indent(replacement,indent)+body.split(right)[1]
+    assets={n:docs.pop('references/'+n).decode('utf-8-sig') for n in ('areas.csv','nav-zj.csv')}
+    batch=insert(docs['scripts/batch.py'].decode(),'data',
+                 '_catalog_assets = '+repr(assets)+'\ndef _catalog_text(name):return _catalog_assets[name]')
+    batch=insert(batch,'opportunity',docs.pop('scripts/opportunity.py').decode(),'        ')
+    compile(batch,'scripts/batch.py','exec')
+    docs['scripts/batch.py']=batch.encode()
+    docs['references/batch.md']+=b'\n'+docs.pop('references/opportunity.md')
+    u.require(set(docs)==u.PUBLIC,'发行目录错误')
+    return docs
+
+def build():
+    docs=packaged_sources()
     version=u.parse_info(docs['SKILL.md'])
     docs[u.INVENTORY]=as_json({'name':u.NAME,'version':version,'files':{k:u.sha(v) for k,v in docs.items()}})
     output=io.BytesIO()

@@ -169,6 +169,13 @@ def load_updater():
     return updater
 
 
+def expected_sources():
+    spec = importlib.util.spec_from_file_location("builder", ROOT / "tools/release.py")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder.packaged_sources()
+
+
 def package_info():
     """Inspect already committed bytes. Never recompress a published ZIP."""
     u = load_updater()
@@ -184,13 +191,12 @@ def package_info():
     src = ROOT / "src" / u.NAME
     ensure(u.sha(script) == meta["updater_sha256"] and
            script == u.normalized((src / "scripts/update_skill.py").read_bytes()), "安装器与源码或清单不符")
-    ensure({p.relative_to(src).as_posix() for p in u.tree_paths(src) if p.is_file()} == u.PUBLIC,
-           "发布源目录内容不符")
+    expected = expected_sources()
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / u.NAME
         ensure(u.extract(payload, meta["sha256"], stage) == version, "发行包版本与清单不符")
         for key in u.PUBLIC:
-            ensure(u.normalized((src / key).read_bytes()) == (stage / key).read_bytes(),
+            ensure(expected[key] == (stage / key).read_bytes(),
                    "发布 ZIP 与源码不符 " + key)
         u.smoke(stage)
     block = (ROOT / "README.md").read_text(encoding="utf-8").split("<!-- release:start -->")[-1]
@@ -258,8 +264,8 @@ def verify_upgrade(meta):
                    "，实际 " + str(data.get("status")))
             print("WorkBuddy preflight", expected, target, "passed", flush=True)
         ensure(u.inventory(live)[0] == target, "最终安装版本有误")
-        src = ROOT / "src" / u.NAME
-        ensure(all((live / key).read_bytes() == u.normalized((src / key).read_bytes())
+        expected_files = expected_sources()
+        ensure(all((live / key).read_bytes() == expected_files[key]
                    for key in u.PUBLIC), "自动升级后的有效文件与源码不一致")
 
 

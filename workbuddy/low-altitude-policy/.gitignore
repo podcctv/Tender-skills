@@ -10,3 +10,6 @@
 *.backup
 *.bak
 *.tmp
+
+!src/low-altitude-policy/references/areas.csv
+!src/low-altitude-policy/references/nav-zj.csv

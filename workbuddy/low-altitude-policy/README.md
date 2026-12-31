@@ -13,6 +13,13 @@
 
 ## 功能特性
 
+### 1.8.0 全国底册、浙江导航与商机研判
+
+- 区划按 2023 至 2025 年末快照和 2026 年新疆已核增量查询，支持同名消歧、差异预览、真实隶属归档、跨年度提醒和分片排程。
+- 浙江 102 个省市县级节点均列出候选门户，按来源类别生成缺口，保留团队停用决定。导航维护与历史线索只影响排查顺序。
+- 商机按项目、标包和轮次核验时点、附件、预算与成交，生成证据链和待补清单。内置演练使用虚构数据。
+- [区划和排程](src/low-altitude-policy/references/batch.md) · [商机研判](src/low-altitude-policy/references/opportunity.md)。离线执行 python -IB scripts/batch.py catalog verify 或 python -IB scripts/batch.py opportunity --selftest。升级沿用现有总表、原有计划、绑定和断点。
+
 ### 1.7.1 归档目录修正
 
 - 新件按“国家/省名/市名/区县名/政策标题”落位。国家、省、市本级文件直接归至对应层次。总表与收件位置不变。
@@ -42,25 +49,25 @@
 在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
 
 <!-- release:start -->
-[下载 1.7.1 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.7.1.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[下载 1.8.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.8.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
 
 ```text
-请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.7.1。
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.8.0。
 只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
 
 1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
-https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.7.1.py?ref=main
-确认响应是文件，path 为 dist/install-1.7.1.py，encoding 为 base64。
-严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.7.1.py。
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.8.0.py?ref=main
+确认响应是文件，path 为 dist/install-1.8.0.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.8.0.py。
 仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
-https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.7.1.py
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.8.0.py
 只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
 全程校验证书，不输出签名链接。
 
 2. 计算安装器文件的 SHA-256，必须等于
 bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
 校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
-python -I -B install-1.7.1.py update --sha256 f98e49693a0f7226908b885589f5e0ee22cbd4e6a322996612b728472df21b97
+python -I -B install-1.8.0.py update --sha256 6ac5033ca7984f8b7e0ab3f652d6ce72b3010d543331a8d21f6e1d337ba01241
 
 3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
 python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status
