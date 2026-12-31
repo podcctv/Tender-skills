@@ -315,7 +315,7 @@ def _gap_web_advice(recovery,files,paths,by_sha):
         if not original.endswith(('.htm','.html')) or state in ('可核销','已核待登记'):continue
         key=r.get('原摘要')
         old,current=r['旧归档路径'],r['新归档路径']
-        routes={p.casefold() for v in (old,current) for p in (v,v.rsplit('.',1)[0])}
+        routes=_web_aliases(r)
         matches=[pair for route in routes for pair in aliases.get(route,[])]
         missing=[]
         if (state=='凭证待核' or not re.fullmatch('[a-f0-9]{32}',str(r.get('原运行号') or ''))
@@ -324,7 +324,12 @@ def _gap_web_advice(recovery,files,paths,by_sha):
         if (not sha(key) or key!=r.get('摘要值') or key!=r.get('上传键')
                 or not count(r.get('原大小')) or r['原大小']<=0):
             missing.append('原摘要、上传键或原字节数不符')
-        if original not in (old,current):missing.append('原票据路径不在既有两种布局')
+        body=r.get('原正文候选',[])
+        if body:
+            if r.get('角色缺项'):missing.append(r['角色缺项'])
+            if (not r.get('角色映射') or original not in body or original!=r.get('历史发送路径')):
+                missing.append('历史正文与当前附件缺少唯一对应依据')
+        elif original not in (old,current):missing.append('原票据路径不在既有两种布局')
         if not matches:missing.append('未见原路径或仅去扩展名的网页节点')
         elif len(matches)!=1:missing.append('新旧路径或去扩展名位置有多个节点')
         else:
@@ -364,7 +369,64 @@ def _gap_web_advice(recovery,files,paths,by_sha):
                   '原回执、网页导出件和原件分别核对摘要','上传者、原传输已结束及自动转换事实',
                   '180 秒内重新读取完整目录、总表及转换凭据']
             step='先查原始平台回包或活动记录。各项有据核实后，用原发送运行号和本轮任务头办理单件 isolate'
+        if body and code=='WEB_CONVERSION_CHECK':
+            todo.extend(['核对旧正文转为同版 PDF 的 HTML 附件，须明确原始附件序号和名称',
+                         '独立上传 JSON 内同条记录的完整节点、请求号、uploaded 状态、原字节及本批正文暂存路径'])
+            step='先核历史正文暂存件与独立原回执，使用原正文路径和原发送运行号，不改变当前 PDF 及附件'
+        if len(body)==2:current,old=body
         result.append(dict(原摘要=key if sha(key) else '',建议代码=code,分类=label,缺项=missing,待核=todo,下一步=step,
                            候选数=len(matches),原路径布局='旧目录' if original==old else '国家目录' if original==current else '待核',
                            允许上传=False,允许自动隔离=False,允许自动核销=False))
     return result
+
+
+def _gap_receipt(folder,rel,uid,stage,size,expected_sha):
+    """Bind a single original artifact-library record to the actual staged local file."""
+    def require(ok):
+        if not ok:raise ValueError
+    def unique(items):
+        out={}
+        for key,value in items:
+            require(key not in out)
+            out[key]=value
+        return out
+    def reject(_):
+        raise ValueError
+    def path_key(s):
+        # Compare exact spellings, never normpath, resolve, decode URLs or match a suffix.
+        require(isinstance(s,str))
+        return os.path.normcase(s.replace('\\','/'))
+    try:
+        require(present(uid) and uid==uid.strip() and type(size) is int and size>0)
+        proof=_readback_log(folder,rel)
+        require(proof['摘要值']==expected_sha and proof['大小']<=4194304)
+        with (folder/proof['路径']).open('rb') as stream:
+            raw=stream.read(4194305)
+        require(len(raw)==proof['大小'] and hashlib.sha256(raw).hexdigest()==expected_sha)
+        data=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=unique,parse_constant=reject)
+        local=file_facts(folder,stage)
+        require(local['路径'].startswith('续查/待上传/') and local['大小']==size)
+        paths={path_key(local['路径']),path_key(str(folder.resolve()/local['路径']))}
+        keys=('path','filePath','localPath','sourcePath','artifactPath','localFilePath','fullPath','absolutePath')
+        stack=[(data,(),False)]
+        found=False
+        while stack:
+            obj,parents,multiple=stack.pop()
+            if isinstance(obj,list):
+                stack.extend((item,parents,multiple or len(obj)!=1) for item in obj)
+            elif isinstance(obj,dict):
+                if 'nodeId' in obj or 'requestId' in obj or obj.get('status')=='uploaded':
+                    require(not found and not multiple and obj.get('status')=='uploaded'
+                            and obj.get('nodeId')==uid and type(obj.get('size')) is int and obj['size']==size
+                            and present(obj.get('requestId')))
+                    names=parents+tuple(obj[k] for k in keys if k in obj)
+                    require(names and all(path_key(name) in paths for name in names))
+                    found=True
+                for k,v in obj.items():
+                    if isinstance(v,(dict,list)):
+                        mapped=parents+(k,) if '/' in k or '\\' in k else parents
+                        stack.append((v,mapped,multiple))
+        require(found)
+        return True
+    except (AttributeError,KeyError,OSError,RuntimeError,TypeError,ValueError,OverflowError):
+        raise ValueError('原上传记录须唯一匹配节点、请求标识、已上传状态、原大小和本批暂存路径，请核原始回执') from None

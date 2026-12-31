@@ -1369,6 +1369,77 @@ def _archive_paths(target,obj):
     return path(obj['相对目录']),path(obj.get('旧相对目录',obj['相对目录']))
 
 
+def _web_aliases(row):
+    originals={row['旧归档路径'],row['新归档路径'],*row.get('原正文候选',())}
+    return {name.casefold() for path in originals for name in (path,path.rsplit('.',1)[0])}
+
+
+def _web_reclassify(folder,base,rows,obj,info,paths):
+    """Recognize one historical body by its deterministic staging name. Never assign a new upload route."""
+    if not obj.get('附件号') or not obj['文件名'].endswith(('.html','.htm')):return {}
+    current,prior=_archive_paths(base['目标'],obj)
+    label=obj['相对目录'].rsplit('/',1)[1]
+    suffix='_'+obj['摘要值'][:24]+Path(obj['文件名']).suffix
+    body='正文_'+label+suffix
+    new,old=(p.rsplit('/',1)[0]+'/'+body for p in (current,prior))
+    aliases={p.casefold() for path in (new,old) for p in (path,path.rsplit('.',1)[0])}
+    # Pre-1.8 tickets did not pin a path. Only the former layout was available then.
+    pinned=info.get('上传原路径')
+    if pinned not in (new,old) and not (paths & aliases):return {}
+    details={'原正文候选':[new,old]}
+    original=info.get('上传原路径',old)
+    if original not in (new,old):return {**details,'角色缺项':'原票指向其他路径，禁止改认正文'}
+    details.update(历史发送路径=original,路径依据='原票固定路径' if pinned else '历史正文暂存，须核独立上传记录')
+    try:
+        key=obj['摘要值']
+        if sum(str(r.get('摘要值') or '').lower()==key for t in ('文件版本','附件') for r in rows[t])!=1:
+            raise ValueError('同一摘要存在多条正文或附件记录，暂不映射')
+        parent=next(v for v in rows['文件版本'] if v['版本号']==obj['版本号'])
+        annex=next(r for r in rows['附件'] if r['附件号']==obj['附件号'])
+        if (annex['版本号']!=obj['版本号'] or not str(parent.get('原件路径')).lower().endswith('.pdf')
+                or _team_label(parent.get('标题'))!=label or parent['发文地区']!=base['本机归档地区']):
+            raise ValueError('当前附件与同版 PDF 正文、标题或发文地区不符')
+        marker=annex.get('附件标识')
+        if not _policy_attachment(marker):raise ValueError('缺原始附件序号与名称，须核对附件标识')
+        policy=policy_key({**parent,'附件标识':marker,'原文链接':obj['原文链接']})
+        stage='续查/待上传/'+original[len(base['目标'])+1:]
+        facts=file_facts(folder,stage)
+        if (facts['摘要值']!=key or facts['大小']!=obj['大小'] or (folder/stage).lstat().st_nlink!=1):
+            raise ValueError('历史正文暂存件与当前附件的完整摘要或字节不一致')
+        # Only non-secret document metadata may enter the board. No local path or private receipt.
+        details['角色映射']=dict(格式='body-to-attachment-1',原正文路径=original,附件路径=current,附件标识=marker,
+                               政策键=policy,正文摘要=parent['摘要值'].lower(),原摘要=key)
+    except (OSError,ValueError,KeyError,TypeError,StopIteration) as exc:
+        details['角色缺项']=str(exc) if isinstance(exc,ValueError) else '原正文暂存、附件标识或 PDF 主件待核'
+    return details
+
+
+def _web_role_link(doc,web,raw):
+    """Replay both before and after an in-place directory move without changing the historical name."""
+    role=web.get('角色映射')
+    if (not isinstance(role,dict) or set(role)!=set('格式 原正文路径 附件路径 附件标识 政策键 正文摘要 原摘要'.split())
+            or role['格式']!='body-to-attachment-1' or role['原摘要']!=doc['摘要值']
+            or not re.fullmatch('[a-f0-9]{64}',str(role['正文摘要'])) or role['正文摘要'] in
+            (doc['摘要值'],doc['封装摘要'],web.get('摘要值'),web.get('凭据摘要'))
+            or role['附件路径']!=raw or not _policy_attachment(role['附件标识'])
+            or role['附件标识']!=doc.get('附件标识') or policy_key(doc)!=role['政策键']):
+        return False
+    original=role['原正文路径']
+    if not present(original) or not present(web.get('远端路径')):return False
+    dest=_archive_target(original,doc['发文地区']) or original
+    label=_team_label(doc['标题'])
+    directory,leaf=raw.rsplit('/',1)
+    parts=directory.split('/')
+    suffix='_'+doc['摘要值'][:24]+Path(raw).suffix
+    if (len(parts)<6 or parts[4]!='国家' or parts[-1]!=label or
+            '/'.join(parts[5:-1])!=('' if doc['发文地区']=='国家' else doc['发文地区']) or
+            not leaf.startswith('附件_') or not leaf.endswith(suffix) or
+            _team_label(leaf[3:-len(suffix)])!=leaf[3:-len(suffix)] or
+            dest!=directory+'/正文_'+label+suffix):
+        return False
+    return web['远端路径'] in {p for path in (original,dest) for p in (path,path.rsplit('.',1)[0])}
+
+
 def _check_archive_doc(doc):
     path=doc['远端路径']
     if not path.endswith(_WEB_SUFFIX):
@@ -1384,10 +1455,12 @@ def _check_archive_doc(doc):
     if '网页派生' in doc:
         web=doc['网页派生']
         allowed=(rawpath,rawpath.rsplit('.',1)[0])
-        if not (isinstance(web,dict) and set(web)=={'文件标识','远端路径','大小','摘要值','凭据摘要'}
+        role=isinstance(web,dict) and '角色映射' in web
+        fields={'文件标识','远端路径','大小','摘要值','凭据摘要'}|({'角色映射'} if role else set())
+        if not (isinstance(web,dict) and set(web)==fields
                 and present(web['文件标识']) and web['文件标识']!=doc['文件标识']
-                and present(web['远端路径']) and (web['远端路径'] in allowed
-                    or _archive_target(web['远端路径'],doc.get('发文地区')) in allowed)
+                and present(web['远端路径']) and (_web_role_link(doc,web,rawpath) if role else
+                    web['远端路径'] in allowed or _archive_target(web['远端路径'],doc.get('发文地区')) in allowed)
                 and count(web['大小']) and web['大小']>0 and web['摘要值'] not in (doc['摘要值'],doc['封装摘要'])
                 and web['凭据摘要'] not in (web['摘要值'],doc['摘要值'],doc['封装摘要'])
                 and all(re.fullmatch('[a-f0-9]{64}',str(web[k])) for k in ('摘要值','凭据摘要'))):
@@ -3259,7 +3332,12 @@ def _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths):
         raise ValueError('转换回执须本轮重新核实')
     item=files.get(info['文件标识'],{})
     path=old['远端路径']
-    aliases={alias.casefold() for p in (old['旧归档路径'],old['新归档路径']) for alias in (p,p.rsplit('.',1)[0])}
+    aliases=_web_aliases(old)
+    if old.get('原正文候选'):
+        expected='WEB_PACKAGE_PENDING' if key in base['已隔离网页'] else 'WEB_CONVERSION_CHECK'
+        if (not old.get('角色映射') or info.get('正文转附件已核') is not True or
+                _gap_web_advice([old],files,paths,by_sha)[0]['建议代码']!=expected):
+            raise ValueError('历史正文与当前附件映射未核清，禁止隔离')
     if (not _web_matches(item,info) or item['摘要值']==key
             or item['远端路径'] not in (path,path.rsplit('.',1)[0])
             or (paths & aliases)!={item['远端路径'].casefold()}
@@ -3275,10 +3353,16 @@ def _isolate_web(a,folder,root,team,base,files,rows,by_sha,paths):
         raise ValueError('原始上传回执未对应独立网页节点')
     web={k:item[k] for k in ('文件标识','远端路径','摘要值','大小')}
     web['凭据摘要']=transfer['摘要值']
+    if '角色映射' in old:
+        stage='续查/待上传/'+path[len(base['目标'])+1:]
+        _gap_receipt(folder,info['原上传回执'],item['文件标识'],stage,old['原大小'],transfer['摘要值'])
+        if file_facts(folder,stage)['摘要值']!=key:raise ValueError('历史正文暂存件已变化')
+        web['角色映射']=old['角色映射']
     record={'格式':'policy-1.2','范围号':team,'原摘要':key,'网页派生':web}
     dst=_web_note(root,team,item['文件标识'])
     if dst.exists():
         if read(dst)!=record:raise ValueError('隔离记录有变化，禁止覆盖')
+    elif key in base['已隔离网页']:raise ValueError('同一原件已经关联其他网页，禁止重复隔离')
     else:write(dst,record)
     return {'状态':'已隔离派生网页，原件仍待封装核验','网页派生':web,'允许上传':False,'已登记原件':False}
 
@@ -3356,7 +3440,10 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
         current,previous=_archive_paths(base['目标'],obj)
         remote=by_sha.get(key,[])
         isolated=key in base['已隔离网页']
-        if isolated and any(f.get('封装摘要') and f['文件标识'] not in base['未入索引'] for f in remote):continue
+        if isolated and any(f.get('封装摘要') and f['文件标识'] not in base['未入索引'] for f in remote):
+            web=base['已隔离网页'][key]
+            if '角色映射' not in web or any(f['远端路径']==web['角色映射']['附件路径']+'.zip' and
+                    f['文件标识'] not in base['未入索引'] for f in remote):continue
         occupied={p for p in (current,previous) if p.casefold() in paths}
         if phase=='done' and len(occupied)==1 and any(
             f['文件标识'] not in base['未入索引'] and f['远端路径'] in occupied for f in remote):continue
@@ -3374,9 +3461,10 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
             valid=(info.get('范围号')==base['范围号'] and info.get('任务号')==base['任务号']
                    and hashlib.sha256(info.get('凭证','').encode()).hexdigest()==secret)
         else:valid=False
-        # Old private tickets predate route pinning. Never transfer one to a new file.
-        path=info.get('上传原路径',previous)
-        if path not in (current,previous):
+        # Route changes are for reconciling a conversion only, never for raw settlement or retries.
+        role=_web_reclassify(folder,base,rows,obj,info,paths) if valid and phase=='sending' else {}
+        path=role.get('历史发送路径',info.get('上传原路径',previous))
+        if path not in (current,previous) and '历史发送路径' not in role:
             valid=False
             path=previous
         matched=next((f for f in remote if f['大小']==obj['大小'] and f['远端路径']==path
@@ -3392,7 +3480,7 @@ def _upload_resume(folder,root,team,base,rows,by_sha,paths):
         out.append({'摘要值':key,'上传键':key,'原摘要':obj['摘要值'],'原大小':obj['大小'],'上传阶段':phase,
                     '原运行号':run if valid else None,'远端路径':path,'状态':status,
                     '旧归档路径':previous,'新归档路径':current,
-                    '已入索引':indexed,'允许上传':False})
+                    '已入索引':indexed,'允许上传':False,**role})
     return out
 
 
@@ -3505,10 +3593,22 @@ def collab_run(a,plan,rows):
         source=obj['摘要值']
         remote=by_sha.get(source,[])
         packed='封装摘要' in obj
+        role=known.get(source,{}).get('角色映射')
+        if role and packed:
+            _board_check(role.get('附件路径')==path[:-4] and role.get('政策键')==policy_key(identity)
+                         and role.get('附件标识')==identity.get('附件标识') and role.get('原摘要')==source
+                         and str(parent.get('摘要值')).lower()==role.get('正文摘要'),
+                         '隔离后主件或附件身份已变，须按原记录复核')
+            if a.action=='upload':
+                relatives={v.casefold() for raw in (path[:-4],previous[:-4],role['原正文路径'],
+                             _archive_target(role['原正文路径']) or role['原正文路径']) for v in (raw,raw.rsplit('.',1)[0])}
+                _board_check(paths & relatives=={known[source]['远端路径'].casefold()},'隔离后的网页或附件路径冲突')
         if a.action in ('settle','reopen'):
             info=read(ticket)
             token=local_token(info)
             original=info.get('上传原路径',previous)
+            if not packed and (source in known or _web_reclassify(folder,base,rows,obj,info,paths)):
+                raise ValueError('历史派生网页不得按普通原件核销或重开')
             if original not in (path,previous) or occupied-{original}:
                 raise ValueError('原上传路径不符或新旧目录冲突，保留原票据')
             path=original

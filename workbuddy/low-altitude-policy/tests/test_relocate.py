@@ -32,7 +32,7 @@ class Relocate(unittest.TestCase):
         self.downloads = {}
         self.snapshots = ['--old-snapshot', self.old, '--snapshot', self.new]
 
-    def register(self, uid, body, attachment='', current=False, web=False, old_web=False):
+    def register(self, uid, body, attachment='', current=False, web=False, old_web=False, changed_role=False):
         c = self.c
         name = '附件_'+attachment if attachment else '正文_示例办法'
         old = self.prefix+name+'_'+sha(body)[:24]+('.html.zip' if web else '.pdf')
@@ -49,6 +49,12 @@ class Relocate(unittest.TestCase):
             derived = dict(文件标识='derived', 大小=len(exported), 摘要值=sha(exported), 远端路径=(old if old_web else path)[:-4])
             doc.update(封装格式='html-zip-v1', 封装大小=len(packed), 封装摘要=sha(packed),
                        网页派生=dict(derived, 凭据摘要=sha(b'independent proof')))
+            if changed_role:
+                original=self.prefix+'正文_示例办法_'+sha(body)[:24]+'.html'
+                derived['远端路径']=original
+                doc['网页派生'].update(远端路径=original,角色映射=dict(格式='body-to-attachment-1',
+                    原正文路径=original,附件路径=path[:-4],附件标识=doc['附件标识'],政策键=b.policy_key(doc),
+                    正文摘要=sha(b'official PDF'),原摘要=sha(body)))
             self.downloads.update({uid: packed, 'derived': exported})
             self.files.append(dict(derived, 节点类型='网页', 已核=True))
         self.files.append(item)
@@ -221,6 +227,23 @@ class Relocate(unittest.TestCase):
         doc, = self.commit()['索引']
         self.assertEqual(doc['网页派生']['远端路径'], doc['远端路径'][:-4])
         self.assertEqual(doc['文件标识'], 'zip-id')
+
+    def test_body_reclassified_as_attachment_preserves_original_transfer_path(self):
+        self.register('pdf',b'official PDF',current=True)
+        self.register('zip',b'original HTML',attachment='示例表',current=True,web=True,old_web=True,changed_role=True)
+        self.capture()
+        preview = self.c.board('relocate','--snapshot',self.old)
+        self.assertEqual([x['文件标识'] for x in preview['可迁移']],['derived'])
+        self.stage()
+        docs=self.commit()['索引']
+        self.assertEqual(len(docs),2)
+        doc=next(d for d in docs if d['文件标识']=='zip')
+        web=doc['网页派生']
+        self.assertIn('/国家/',web['远端路径'])
+        self.assertIn('/正文_',web['远端路径'])
+        self.assertIn('/附件_',doc['远端路径'])
+        self.assertEqual(web['角色映射']['原正文路径'],self.files[1]['远端路径'])
+        b._check_archive_doc(doc)
 
     def test_country_city_county_and_district_do_not_get_class_folders(self):
         root = self.c.binding['目标']+'/'

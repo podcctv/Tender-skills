@@ -59,6 +59,7 @@ class ShelfTests(unittest.TestCase):
         info,rows=self.inspect()
         self.assertEqual(info['分类'],{'旧目录已登记':1,'国家目录已登记':1})
         self.assertEqual((info['未入索引数'],info['旧标题目录数'],info['需先处理']),(0,1,[]))
+        self.assertEqual((info['旧标题目录总数'],info['已登记旧标题目录数'],info['含未登记实物旧标题目录数']),(1,1,0))
         self.assertNotIn('private-uid',str(rows))
         self.assertNotIn(self.c.binding['目标'],str(rows))
         item=next(x for x in rows if x['分类']=='旧目录已登记')
@@ -76,6 +77,7 @@ class ShelfTests(unittest.TestCase):
                         远端路径=f.prefix+'正文_示例办法.html',节点类型='网页',回读路径='logs/export.txt')])
         info,rows=self.inspect()
         self.assertEqual((info['未入索引数'],info['旧标题目录数']),(1,0))
+        self.assertEqual((info['旧标题目录总数'],info['已登记旧标题目录数'],info['含未登记实物旧标题目录数']),(1,0,1))
         self.assertEqual(rows[0]['分类'],'网页待核销')
         self.assertEqual(rows[0]['建议相对路径'],'')
         self.assertIn('网页待核销',info['需先处理'])
@@ -84,6 +86,24 @@ class ShelfTests(unittest.TestCase):
                    '--snapshot',f.old,reject=True)
         self.assertEqual(body,path.read_bytes())
         self.assertFalse(f.delta.exists())
+
+    def test_mixed_old_directories_count_overlapping_groups_once(self):
+        f=self.fixture
+        f.register('registered',b'primary')
+        f.capture()
+        files=b.read(f.old)['远端文件']
+        other=f.prefix.replace('示例办法/','另一办法/')
+        for uid,path in [('same',f.prefix+'附件一.pdf'),('other1',other+'正文.pdf'),
+                         ('other2',other+'附件.pdf'),('new',b._archive_target(other+'补件.pdf'))]:
+            files.append(dict(文件标识=uid,大小=len(uid),摘要值=sha(uid.encode()),已核=True,远端路径=path))
+        self.edit(远端文件=files)
+        info,rows=self.inspect()
+        self.assertEqual((info['实物数'],info['未入索引数'],info['旧标题目录数']),(5,4,1))
+        self.assertEqual((info['旧标题目录总数'],info['已登记旧标题目录数'],info['含未登记实物旧标题目录数']),(2,1,2))
+        self.assertIn('未入索引',info['需先处理'])
+        self.assertFalse(any(r['建议相对路径'] for r in rows if r['分类']=='未入索引'))
+        self.c.cli('board','relocate','--sheet',self.c.sheet,'--table-id',self.c.table,
+                   '--snapshot',f.old,reject=True)
 
     def test_web_readback_and_unknown_index_mismatch_fail_closed(self):
         f=self.fixture

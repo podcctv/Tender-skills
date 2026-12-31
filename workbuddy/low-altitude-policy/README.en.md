@@ -10,6 +10,8 @@ Version 1.5.0 can resume an expired assignment on the next successful poll after
 
 Version 1.6.0 adds a separate queue for diagnostics, an owner-only Markdown summary, and validated migration of legacy progress. Upgrade all participants before appending the first diagnostic row. External client failures must be recorded explicitly.
 
+Version 1.11.1 verifies historical HTML body uploads when the same source later becomes an attachment of an official PDF. A matching original staging file, independent upload receipt and single verified web export are required. Update all readers before registering this mapping.
+
 Version 1.11.0 adds offline evidence tracing across policy levels, fiscal allocations, budget revisions, procurement intentions, tenders, award notices and contracts. Inspect one lot at a time, keep stage values separate and export missing evidence. Run `python -I -B scripts/batch.py trace demo --out example` for a synthetic example.
 
 Version 1.10.0 adds territory planning, gap review, capacity-aware assignment previews, source ranking from observed outcomes and read-only archive inspection. Existing permissions and the single writer still apply.
