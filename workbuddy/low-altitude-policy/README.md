@@ -2,7 +2,15 @@
 
 此分支用于分发 WorkBuddy 技能 `low-altitude-policy`。支持政策检索、原文与附件核查、版本追溯、政策关系、资金批次及项目阶段整理。联网检索和文档读取需要当前 WorkBuddy 具备相应能力。1.1.0 起，每次独立政策任务先检查 GitHub 发行清单，有新版时自动核验、备份并升级，再用生效版本处理当次请求。无需登录。
 
-[版本清单](release.json) · [下载 1.2.0 技能包](dist/low-altitude-policy-1.2.0.zip) · [查看更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[版本清单](release.json) · [下载 1.3.0 技能包](dist/low-altitude-policy-1.3.0.zip) · [查看更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+
+## 1.3.0 单表统筹、分区采集与人工验收
+
+- 在已授权的 WorkBuddy 团队根目录使用一份在线 CSV 表格“低空经济政策任务总表.csv”。通过 `board` 在同一文件中登记成员、提议和发布、分派、领取、更新进度、登记原件、提交、评判和退回。全部保留前序记录。负责人明确评判，成员不得自验。任务发文地区唯一，统筹审校可并行。
+- 每次先复用团队原件，按稳定身份、来源信号和字节摘要判断是否补取。分区成员仅处理本人领取的地区。发现跨区缺件只转交线索。同一系统用户跨工作目录互斥，上传异常时先回查。
+- WorkBuddy 客户端需具备所需权限及在线表追加、完整读取和原始文件操作能力。脚本只检查本地输入、生成差量。没有服务端分布式锁。不能安全追加时保留待办，不覆盖共享文件。无需其他共享台账或外部数据库。
+- legacy 只读对账，pool 共享适用的列表遍历，next 分别记录栏目断点，collab 复核任务和目录。详见[批次与协作说明](src/low-altitude-policy/references/batch.md)第五节。
+- 负责人可以说“初始化本团队唯一政策任务总表，以本机为负责人，保留所有草稿，先列待分配项”。成员可以说“读取政策任务总表，首次登记本机，然后续做我已领取的任务，按优先级领取分给我的任务，复用原件、补取缺失和更新、归档并在总表提交，等负责人评判”。预先说明实际位置和唯一成员代号。
 
 ## 1.2.0 批量调研与团队归档
 
@@ -36,7 +44,7 @@
 ```text
 请帮我安装或更新 WorkBuddy 个人技能 low-altitude-policy。
 将下方公开的安装脚本按原始字节下载到独立临时目录。
-https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-policy/workbuddy/low-altitude-policy/dist/install-1.2.0.py
+https://raw.githubusercontent.com/podcctv/Tender-skills/workbuddy-low-altitude-policy/workbuddy/low-altitude-policy/dist/install-1.3.0.py
 独立计算文件的 SHA-256，必须等于
 5e0eda5147a09bb85d5deed83757ef0f707f49d21fe67489ba18b49436c919f3
 校验成功后用 Python 3.10+ 执行 python -I -B "<安装脚本绝对路径>" update。

@@ -10,10 +10,10 @@ REF=Path(__file__).resolve().parents[1]/"references"
 FIELDS={
 '检索日志':'任务号 状态 入口 实际检索词 末页确认 候选数 已处置数 证据 失败原因 下一步',
 '文件版本':'版本号 文件号 地区 标题 制发机关 本件文号 引用文号 文种 专项属性 成文 印发 公布 网页发布 施行 届满 状态 效力依据 原文链接 原件定位 正文 应取附件数 原件路径 摘要值 大小 发文地区 发文层级 公开归档',
-'附件':'附件号 版本号 名称 角色 链接 状态 路径 定位 摘要值 大小 可读性 完整性 公开归档',
+'附件':'附件号 版本号 名称 角色 链接 状态 路径 定位 摘要值 大小 可读性 完整性 公开归档 附件标识',
 '条款':'条款号 版本号 附件号 位置 原文短摘 主体 行为 条件 例外',
 '任务指标':'指标号 条款号 牵头单位 配合单位 动作 年份 指标 比较符 数值 单位 计划或实绩 累计口径',
-'资金批次':'记录号 条款号 批次 对象 标准 上限 费用发生期 申报起止 地方截止 阶段 金额 单位',
+'资金批次':'记录号 条款号 批次 对象 标准 上限 费用发生期 申报起止 地方截止 阶段 金额 单位 适用地区 跨区依据',
 '项目事件':'事件号 条款号 项目号 项目名称 采购人 标包 轮次 日期 阶段 金额 单位',
 '引用关系':'关系号 起点版本 终点版本 关联类型 依据条款 引用日 结论 待补对象 证据',
 '复核队列':'缺口号 对象 问题 状态 证据 责任人 下一步 复查日',
@@ -577,6 +577,14 @@ def audit(plan,data,folder=None):
         if r.get('状态') not in ('现行有效','现行','有效','待施行','历史','已废止','部分修改'):flag(k,'状态待核或未知')
         elif r.get('状态')=='待施行' and (not s or s<=end):flag(k,'待施行状态与日期不符或缺施行日')
         else:need(r,k,'效力依据')
+        if r.get('状态')=='部分修改' and e and e<end:
+            flag(k,'登记届满日已过，区分文件效力、修改日期与奖补执行期')
+        if r.get('状态') in ('现行','现行有效','有效','部分修改'):
+            basis=str(r.get('效力依据') or '')
+            if re.search(r'未载.{0,12}全文|未见全文|未取得全文',basis):
+                flag(k,'仅有条目或摘要，不能确认全文')
+            if re.search('拟废止|征求意见稿',basis):
+                flag(k,'需核对正式发文和具体适用版本')
         if r.get('状态') in ('现行','现行有效','有效'):
             if re.search('未标示废止|未发现废止|未见废止|未查到废止|未找到废止|未检得废止|未见修改|未检得修改',str(r.get('效力依据'))):
                 flag(k,'不能仅凭未见废止确认效力，请复核')
@@ -611,6 +619,8 @@ def audit(plan,data,folder=None):
             flag(k,'缺口未关闭');need(r,k,'下一步')
 
 
+    for table,identity,issue in check_links(data):
+        flag(identity,issue)
     priority={'检索日志':3,'附件':4,'文件版本':5,'条款':6,'引用关系':7,'复核队列':8}
     for job in jobs.values():
         typ,key=job['类别'],job['对象']
@@ -715,6 +725,9 @@ def next_batch(folder,plan,rows,report,record=None,limit=8):
             if (entry.get('结果') not in ('进展','无新增','受阻') or not validurl(entry.get('网址'))
                 or not all(present(entry.get(f)) for f in ('方法','原因','下一步','证据'))):
                 raise ValueError('尝试记录须有真实网址、方法、结果、原因、下一步、证据')
+            missing=jobs[key].get('未核子任务',[])
+            if missing and entry.get('子任务号') not in missing:
+                raise ValueError('尝试记录须指向本任务的未核子任务号')
             proof=file_facts(folder,entry['证据'])
             item={**entry,'摘要值':proof['摘要值'],'依据号':jobs[key]['依据号']}
             item['记录号']=digest(item)
@@ -726,18 +739,8 @@ def next_batch(folder,plan,rows,report,record=None,limit=8):
         visits=history.get(key,[])
         j['尝试次数']=len(visits)
         if visits:j['断点']=visits[-1]
-        # Re-reading the same file or repeating the same method cannot exhaust a job.
-        if len(visits)>=2 and j.get('原状态','待核') not in ('未查',None):
-            first,second=visits[-2:]
-            if (all(h['结果'] in ('受阻','无新增') and h['依据号']==j['依据号'] for h in (first,second))
-                and first['方法'].strip()!=second['方法'].strip() and first['摘要值']!=second['摘要值']
-                and first['网址']!=second['网址']):
-                try:
-                    if all(file_facts(folder,h['证据'])['摘要值']==h['摘要值'] for h in (first,second)):
-                        held.append(j)
-                        continue
-                except ValueError:pass
-        pending.append(j)
+        if _held_visits(folder,j,visits):held.append(j)
+        else:pending.append(j)
     pending.sort(key=lambda j:(j['尝试次数'],j['优先级'],j['编号']))
     marker=digest([report,frozen,history])
     base['快照号']=marker
@@ -1012,9 +1015,1260 @@ def team_run(a,plan,rows):
             if file_facts(folder,rel)['摘要值']!=key:raise ValueError('暂存件冲突，请停止本次上传')
             pending.append({**obj,'暂存路径':rel})
     result={**base,'合格原件':len(items),'待核上传数':len(pending),'已核回执数':len(accepted),
-            '跳过数':len(skipped),'说明':'只核对本地清单及输入回执。实际上传、读回和权限确认由 WorkBuddy 执行。'}
+            '跳过数':len(skipped),'说明':'暂存不代表上传许可，先经过 collab 核对。实际上传、读回和权限确认由 WorkBuddy 执行。'}
     save_state(root/'团队归档.json',{**result,'待核上传':pending,'跳过':skipped,'已核回执':list(accepted.values())})
     return result
+
+
+
+
+BOARD_FIELDS = '类型 记录号 上一记录 任务号 轮次 动作 状态 优先级 地区 任务内容 执行端 操作端 期限 结果 证据 评语 数据 时间'.split()
+_BOARD_BYTES = 32 * 1024 * 1024
+_BOARD_LINE = 128 * 1024
+_BOARD_PRIVATE = re.compile(
+    r'(?i)(?<![a-z])(?:[a-z]:[/\\]|file:|(?:~|\.\.?)/|%(?:USERPROFILE|APPDATA|TEMP)%)'
+    r'|(?:^|[\s"=(])/|\\\\|https?://[^\s/?#]*@'
+    r'|(?:token|password|passwd|secret|authorization|cookie|credential|sessionid|api[_-]?key|'
+    r'private[_-]?key|access[_-]?key(?:id)?|signature|令牌|密钥|口令|密码|身份证号?|账号|手机号|本地路径)["\s]*[:=]'
+    r'|\bbearer\s+\S|-----BEGIN [A-Z ]*PRIVATE KEY|(?:gh[pousr]_|github[_]pat[_]|sk-)[a-zA-Z0-9_-]{12,}')
+
+
+def _board_text(s):
+    import unicodedata
+    from urllib.parse import unquote
+    if any(unicodedata.category(c) in ('Cc','Cf','Cs','Zl','Zp') for c in s):
+        raise ValueError('统筹表禁止控制字符、隐藏字符和换行')
+    t = unicodedata.normalize('NFKC', s).lstrip()
+    if t.startswith(('=', '+', '-', '@')) or _BOARD_PRIVATE.search(unquote(t)):
+        raise ValueError('统筹表禁止公式、身份凭据或本地路径')
+
+
+def _board_data(s):
+    import math
+    def unique(pairs):
+        d = dict(pairs)
+        if len(d) != len(pairs):
+            raise ValueError
+        for key in d:
+            _board_text(key + ':')
+        return d
+    def check(v):
+        if isinstance(v, str):
+            _board_text(v)
+        elif isinstance(v, float) and not math.isfinite(v):
+            raise ValueError
+        elif isinstance(v, (dict,list)):
+            for item in (v.values() if isinstance(v,dict) else v):
+                check(item)
+    try:
+        check(json.loads(s, object_pairs_hook=unique))
+    except (ValueError, RecursionError):
+        raise ValueError('统筹表数据须为无重复键、无敏感信息的有效 JSON') from None
+
+
+def _board_row(row, seen):
+    if not isinstance(row,dict) or set(row).difference(BOARD_FIELDS):
+        raise ValueError('统筹表有未知列或行格式异常')
+    out = {}
+    for key in BOARD_FIELDS:
+        val = row.get(key)
+        if val is not None and type(val) not in (int, str):
+            raise ValueError('统筹表字段应为文本或整数')
+        s = '' if val is None else str(val)
+        _board_text(s)
+        if len(s.encode('utf-16-le')) > 65534:
+            raise ValueError('统筹表单元格过长')
+        if key == '数据' and s:
+            _board_data(s)
+        out[key] = s
+    uid = out['记录号']
+    if not uid or uid.strip() != uid or uid in seen:
+        raise ValueError('统筹表记录号为空、含首尾空格或重复')
+    seen.add(uid)
+    return out
+
+
+def board_read(path):
+    import io
+    p = Path(path)
+    st = p.lstat()
+    if not stat.S_ISREG(st.st_mode) or getattr(st,'st_file_attributes',0) & 0x400:
+        raise ValueError('统筹表须为常规文件')
+    with p.open('rb') as f:
+        raw = f.read(_BOARD_BYTES + 1)
+    if len(raw) > _BOARD_BYTES or not raw:
+        raise ValueError('统筹表为空或过大')
+    rows, seen = [], set()
+    try:
+        for n,rawline in enumerate(io.BytesIO(raw)):
+            line = rawline.decode('utf-8' if n else 'utf-8-sig')
+            if len(rawline) > _BOARD_LINE or '\r' in line.removesuffix('\r\n'):
+                raise ValueError('统筹表行过长或含回车')
+            cells = next(csv.reader([line], strict=True))
+            if len(cells) != len(BOARD_FIELDS) or (n == 0 and cells != BOARD_FIELDS):
+                raise ValueError('统筹表表头、列序或列数有误')
+            if n:
+                rows.append(_board_row(dict(zip(BOARD_FIELDS,cells)), seen))
+    except (csv.Error, UnicodeError, StopIteration):
+        raise ValueError('统筹表须为 UTF-8 单行记录 CSV') from None
+    return rows
+
+
+def board_write(path, rows):
+    import io
+    buf, seen = io.StringIO(newline=''), set()
+    writer = csv.writer(buf, lineterminator='\r\n')
+    writer.writerow(BOARD_FIELDS)
+    raw = bytearray(buf.getvalue().encode('utf-8-sig'))
+    for row in rows:
+        buf.seek(0)
+        buf.truncate()
+        writer.writerow(_board_row(row,seen).values())
+        line = buf.getvalue().encode('utf-8')
+        if len(line) > _BOARD_LINE or len(raw) + len(line) > _BOARD_BYTES:
+            raise ValueError('统筹表行过长或文件过大')
+        raw.extend(line)
+    with Path(path).open('xb') as f:
+        f.write(raw)
+
+
+# The single shared CSV is an append-only event ledger. Only the client touches the remote table.
+def _board_event(**data):
+    fields={k:str(data.get(k,'')) for k in BOARD_FIELDS}
+    if isinstance(data.get('数据'),dict):
+        fields['数据']=json.dumps(data['数据'],ensure_ascii=False,separators=(',',':'),sort_keys=True)
+    fields['记录号']='E'+_fp(fields)[:32]
+    return fields
+
+
+def _board_time():
+    from datetime import timedelta
+    return datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+
+
+def _board_deadline(s):
+    v=datetime.fromisoformat(s)
+    if not v.tzinfo:raise ValueError('总表时间须含时区')
+    return v
+
+
+def _board_check(ok,msg):
+    if not ok:raise ValueError(msg)
+
+
+def _board_jobs(rows):
+    jobs={}
+    for row in rows:
+        task=row['任务号']
+        _board_check(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}',task)
+                     and task not in jobs and row['优先级'] in ('P0','P1','P2')
+                     and all(present(row.get(k)) for k in ('地区','任务内容')),'任务号重复或字段缺失')
+        jobs[task]=row
+    return jobs
+
+
+def _board_state(rows,table):
+    check=_board_check
+    for row in rows:
+        check(row['类型'] in ('草稿','配置','成员','任务','原件','线索'),'总表记录类型未知')
+        check(row==_board_event(**{**row,'记录号':''}),'记录被改写，请从变更历史复核 '+row['记录号'])
+    drafts=_board_jobs([r for r in rows if r['类型']=='草稿'])
+    headers=[r for r in rows if r['类型']=='配置']
+    check(len(headers)==1,'只能有一条已核对的初始化记录')
+    initial=headers[0]
+    setup=json.loads(initial['数据'])
+    check(present(table) and table==setup['表标识'] and initial['动作']=='初始化'
+          and all(present(setup.get(x)) for x in ('空间标识','根目录标识','目标'))
+          and re.fullmatch(r'资料库/团队资料/[^/\\]+/[^/\\]+',setup['目标'])
+          and not any(s in ('.','..') for s in setup['目标'].split('/')),'实际表或团队位置不匹配')
+    boss=initial['操作端']
+    people={}
+    for entry in [initial]+[r for r in rows if r['类型']=='成员']:
+        name=entry['操作端']
+        node=json.loads(entry['数据'])['节点']
+        check(re.fullmatch('[0-9a-f]{32}',node) and re.fullmatch(r'[\w.·-]{1,48}',name)
+              and name not in people and node not in people.values(),'登记名或设备重复，请联系负责人')
+        people[name]=node
+    for draft in drafts.values():
+        if draft.get('操作端'):check(draft['操作端'] in people,'提议人未登记')
+    def chain(seq):
+        following={}
+        for row in seq:
+            prev=row['上一记录']
+            check(prev not in following,'同一记录有并发分支，暂停并由负责人核对 '+row['任务号'])
+            following[prev]=row
+        key=''
+        while key in following:
+            row=following.pop(key)
+            yield row
+            key=row['记录号']
+        check(not following,'记录断链，须重读完整总表')
+    tasks={};by_event={};catalog={};versions=[];hints=[];ended={}
+    for row in rows:
+        if row['类型']=='任务':tasks.setdefault(row['任务号'],[]).append(row)
+    edges={'领取':(('待领取','退回待补'),'执行中'), '续期':(('执行中',),'执行中'),
+           '提交':(('执行中',),'待验收'),'受阻':(('执行中',),'受阻'),
+           '通过':(('待验收',),'已通过'),'退回':(('待验收','受阻'),'退回待补'),
+           '改派':(('待领取','执行中','退回待补','受阻'),'待领取')}
+    live={}
+    for task,seq in tasks.items():
+        prev=None
+        for row in chain(seq):
+            action=row['动作']
+            actor=row['操作端']
+            owner=row['执行端']
+            check(owner in people and actor in people,'执行端或操作端未登记')
+            moment=_board_deadline(row['时间'])
+            if prev is None:
+                check(action=='发布' and actor==boss and row['状态']=='待领取' and row['轮次']=='1','任务须由负责人发布')
+                _board_jobs([row])
+                if task in drafts:
+                    check(all(drafts[task][f]==row[f] for f in ('地区','任务内容','优先级')),'发布内容与草稿不符')
+            else:
+                ended[prev['记录号']]=moment
+                check(action in edges and prev['状态'] in edges[action][0] and row['状态']==edges[action][1],
+                      '任务状态流转错误 '+task)
+                check(moment>=_board_deadline(prev['时间']) and all(row[f]==prev[f] for f in ('地区','优先级','任务内容')),
+                      '记录时序或任务范围被改写')
+                check((action=='改派' or owner==prev['执行端']) and
+                      actor==(boss if action in ('退回','通过','改派') else prev['执行端']),'操作人无权流转该任务')
+                check(int(row['轮次'])==int(prev['轮次'])+int(action in ('退回','改派')),'任务轮次不符')
+                if action in ('续期','提交','受阻'):
+                    check(moment<_board_deadline(prev['期限']),'领取已过期，不得在旧记录上回写')
+                if action in ('退回','通过','改派'):check(present(row['评语']),'请保留负责人评语')
+                if action in ('提交','受阻'):
+                    check(present(row['结果']) and present(row['证据']),'提交或受阻须有摘要和证据')
+            if row['状态']=='执行中':
+                check(0<(_board_deadline(row['期限'])-moment).total_seconds()<=7200,'领取期限无效')
+            by_event[row['记录号']]=row
+            prev=row
+        live[task]=prev
+    regions={}
+    for task,row in live.items():
+        area=row['地区']
+        if area!='统筹' and row['状态']!='已通过':
+            check(area not in regions,'同一发文地区有两项未结的采集任务，请合并或先验收 '+area)
+            regions[area]=task
+    for row in rows:
+        if row['类型'] not in ('原件','线索'):continue
+        data=json.loads(row['数据'])
+        actor=row['操作端']
+        job=by_event.get(data.get('领取记录'))
+        check(job and job['任务号']==row['任务号'] and job['执行端']==actor and job['状态']=='执行中'
+              and row['轮次']==job['轮次'] and _board_deadline(job['时间'])<=_board_deadline(row['时间'])<_board_deadline(job['期限']),
+              '原件或线索缺少对应领取记录')
+        if job['记录号'] in ended:
+            check(_board_deadline(row['时间'])<=ended[job['记录号']],'旧领取已失效，暂停核对')
+        doc=data['文件']
+        k=policy_key(doc)
+        check(row['地区']==doc['发文地区'] and row['结果']==k,'政策身份与索引不符')
+        if row['类型']=='线索':
+            hints.append(row)
+            continue
+        check(doc['发文地区']==job['地区'] and present(doc['文件标识'])
+              and re.fullmatch('[0-9a-f]{64}',doc['摘要值']) and '历史' not in doc
+              and doc.get('已核') is True and count(doc.get('大小')) and doc['大小']>0
+              and doc['远端路径'].startswith(setup['目标']+'/') and not any(x in ('','.','..') for x in doc['远端路径'].split('/')),'禁止异区入库或缺少文件标识和摘要')
+        catalog.setdefault(k,[]).append(row)
+    for seq in catalog.values():
+        entries=list(chain(seq))
+        for n,row in enumerate(entries):
+            doc=json.loads(row['数据'])['文件']
+            versions.append({**doc,'历史':n<len(entries)-1})
+        catalog[row['结果']]=row
+    return dict(配置=setup,负责人=boss,人员=people,现状=live,索引=versions,索引头=catalog,
+                待发={k:v for k,v in drafts.items() if k not in live},线索=hints)
+
+
+def _board_current(state,node,task,head):
+    row=state['现状'].get(task)
+    if (not row or not head or head!=row['记录号'] or row['状态']!='执行中'
+            or state['人员'].get(row['执行端'])!=node or _board_deadline(row['期限'])<=_board_time()):
+        raise ValueError('任务非本人持有、已换人、已到期或出现新记录，请重新读取')
+    return row
+
+
+def _board_scope(state,node):
+    member=next((k for k,v in state['人员'].items() if v==node),None)
+    live=sorted(state['现状'].values(),key=lambda r:(r['优先级'],r['任务号']))
+    own=[r for r in live if r['执行端']==member]
+    expired=[r['任务号'] for r in live if r['状态']=='执行中' and _board_deadline(r['期限'])<=_board_time()]
+    ready=[r for r in own if r['状态'] in ('待领取','退回待补')]
+    return {'本机':member,'负责人':state['负责人'],'已登记':list(state['人员']),'待发布':list(state['待发']),'待发布内容':list(state['待发'].values()),
+            '可领取':ready,'本人执行中':[r for r in own if r['状态']=='执行中' and r['任务号'] not in expired],
+            '待本人评判':[r for r in live if r['状态'] in ('待验收','受阻')] if member==state['负责人'] else [],
+            '到期待确认':expired,'任务状态':dict(Counter(r['状态'] for r in live)),
+            '当前原件索引数':len(state['索引头']),'待查线索':[r for r in state['线索'] if r['结果'] not in state['索引头']],
+            '最新任务':live}
+
+
+def board_run(a):
+    """Prepare an append set, never replace or directly submit a remote table."""
+    from datetime import timedelta
+    _,node=_collab_home()
+    rows=board_read(a.sheet) if a.sheet else []
+    act=a.action
+    now=_board_time()
+    table=a.table_id
+    diff=[]
+    check=_board_check
+    def add(**fields):
+        diff.append(_board_event(时间=now.isoformat(),**fields))
+    if act=='init':
+        _board_remember(table,rows)
+        check(all(r['类型']=='草稿' for r in rows) and a.name and a.target and a.space_id and a.folder_id,'仅在唯一未初始化的表上指定负责人和真实团队标识')
+        add(类型='配置',动作='初始化',操作端=a.name,状态='生效',数据=dict(节点=node,表标识=table,
+            目标=a.target,空间标识=a.space_id,根目录标识=a.folder_id))
+    else:
+        state=_board_state(rows,table)
+        _board_remember(table,rows)
+        view=_board_scope(state,node)
+        name=view['本机']
+        if act=='show':
+            if a.task:
+                subset=[r for r in rows if r['任务号']==a.task]
+                check(subset,'未找到对应任务')
+                return {'本机':name,'当前':state['现状'].get(a.task),'相关记录':subset}
+            return view
+        if act=='verify':
+            patch=board_read(a.delta)
+            actual={r['记录号']:r for r in rows}
+            check(patch and all(actual.get(r['记录号'])==r for r in patch),'回读缺少本次记录，禁止重发或开始任务')
+            for row in patch:
+                check(row['操作端']==name,'只能确认本机发起的操作')
+                if row['类型']=='任务':
+                    check(state['现状'][row['任务号']]==row,'任务已出现新记录，请重新核对')
+                if row['类型']=='任务' and row['状态']=='执行中':_board_current(state,node,row['任务号'],row['记录号'])
+                if row['类型']=='原件':
+                    check(state['索引头'][row['结果']]==row,'原件已有更新')
+            return {'状态':'输入回读一致','本机':name,'已核条数':len(patch),'记录号':[r['记录号'] for r in patch]}
+        if act=='join':
+            check(not name and a.name,'本机已登记或缺少团队成员名')
+            add(类型='成员',动作='登记',状态='待分配',操作端=a.name,数据={'节点':node})
+        else:
+            check(name,'本机尚未登记，先登记并等待分配')
+            if act in ('publish','accept','return','reassign'):
+                check(name==state['负责人'],'只允许初始化时的负责人发布或评判')
+            live=state['现状']
+            if act=='request':
+                check(a.text and a.area and a.task and a.task not in live and a.task not in state['待发'],'请先核对已发和待发的任务，使用独立编号')
+                add(类型='草稿',任务号=a.task,优先级=a.priority,地区=a.area,动作='提议',状态='待发布',操作端=name,任务内容=a.text)
+            elif act=='publish':
+                if a.text:
+                    check(a.task and a.area and a.task not in live and a.task not in state['待发'],'新增任务须有独立编号和地区')
+                    jobs=[dict(任务号=a.task,地区=a.area,优先级=a.priority,任务内容=a.text)]
+                else:
+                    jobs=list(state['待发'].values())
+                    if a.task:jobs=[j for j in jobs if j['任务号']==a.task]
+                workers=(a.to or '').split(',')
+                check(jobs and all(w in state['人员'] for w in workers),'未找到待发任务或指定接收人尚未登记')
+                for n,j in enumerate(jobs):
+                    add(类型='任务',轮次='1',动作='发布',状态='待领取',操作端=name,执行端=workers[n%len(workers)],
+                        **{k:j[k] for k in ('任务号','地区','优先级','任务内容')})
+            else:
+                if act=='claim' and not a.task:
+                    check(view['可领取'],'本机无可领取的任务')
+                    row=view['可领取'][0]
+                else:
+                    row=live.get(a.task)
+                    check(row and a.head and row['记录号']==a.head,'请以最新记录号操作，旧分配或旧评审已失效')
+                if act in ('index','hint'):
+                    _board_current(state,node,row['任务号'],row['记录号'])
+                    file=read(a.data)
+                    check(isinstance(file,dict) and set(file)<=set('标题 发文地区 制发机关 本件文号 原文链接 附件标识 文件标识 远端路径 大小 摘要值 已核 ETag 源摘要 定位'.split()),'请使用最少的公开字段')
+                    key=policy_key(file)
+                    old=state['索引头'].get(key)
+                    if act=='index':
+                        check(file['发文地区']==row['地区'] and file.get('已核') is True
+                              and count(file.get('大小')) and file['大小']>0 and file['远端路径'].startswith(state['配置']['目标']+'/'),
+                              '请核实本人分区及真实回执')
+                        if old and json.loads(old['数据'])['文件']['摘要值']==file.get('摘要值'):
+                            return {'状态':'已登记','记录号':old['记录号']}
+                    else:
+                        file={k:file[k] for k in ('标题','发文地区','本件文号','原文链接','制发机关','附件标识') if k in file}
+                        if any(r['结果']==key for r in state['线索']):
+                            return {'状态':'线索已登记'}
+                    add(类型='原件' if act=='index' else '线索',任务号=row['任务号'],操作端=name,轮次=row['轮次'],
+                        动作='登记',状态='已回读' if act=='index' else '待核',地区=file['发文地区'],任务内容=file['标题'],
+                        上一记录=old['记录号'] if old and act=='index' else '',结果=key,证据=file['原文链接'],
+                        数据={'文件':file,'领取记录':row['记录号']})
+                else:
+                    kind={'claim':'领取','renew':'续期','submit':'提交','block':'受阻','accept':'通过','return':'退回','reassign':'改派'}[act]
+                    data={**row,'动作':kind,'操作端':name,'上一记录':row['记录号'],'记录号':'','期限':''}
+                    data.pop('时间')
+                    if act in ('claim','renew'):
+                        check(row['执行端']==name,'只能领取本机任务')
+                        if act=='renew':_board_current(state,node,a.task,a.head)
+                        data.update(状态='执行中',期限=(now+timedelta(hours=2)).isoformat())
+                    elif act in ('submit','block'):
+                        _board_current(state,node,a.task,a.head)
+                        data.update(状态='待验收' if act=='submit' else '受阻',结果=a.result or '',证据=a.evidence or '')
+                    else:
+                        check(a.human and present(a.comment),'需要负责人明确决定和本次评语')
+                        data.update(评语=a.comment,状态={'accept':'已通过','return':'退回待补','reassign':'待领取'}[act])
+                        if act!='accept':data['轮次']=str(int(data['轮次'])+1)
+                        if act=='reassign':
+                            check(a.stopped and a.to in state['人员'],'改派前核实旧端已经停止，且接收人已登记')
+                            data['执行端']=a.to
+                    add(**data)
+    _board_state(rows+diff,table)
+    check(a.out,'需给出全新本地差量文件路径')
+    board_write(a.out,diff)
+    return {'状态':'仅已准备，须在原表末尾追加并重新读取校验','差量行数':len(diff),'差量文件':str(a.out),
+            '记录号':[r['记录号'] for r in diff],'原表未改动':True}
+
+
+def board_parser(sub):
+    p=sub.add_parser('board')
+    p.add_argument('action',choices='init join show request publish claim renew submit block accept return reassign hint index verify'.split())
+    p.add_argument('--table-id',required=True)
+    for k in ('sheet','out','data','delta'):p.add_argument('--'+k,type=Path)
+    for k in ('target','space-id','folder-id','name','task','to','text','area','head','result','evidence','comment'):
+        p.add_argument('--'+k)
+    p.add_argument('--priority',choices=('P0','P1','P2'),default='P1')
+    p.add_argument('--stopped',action='store_true')
+    p.add_argument('--human',action='store_true')
+
+
+def _board_remember(table,rows):
+    """Reject a partial read or rollback after this node has seen a more complete ledger."""
+    from contextlib import closing
+    import sqlite3
+    root,_=_collab_home()
+    db=root/'boards.sqlite3'
+    for suffix in ('','-wal','-journal','-shm'):_guard_path(Path(str(db)+suffix))
+    seen={r['记录号'] for r in rows}
+    scope=_fp(table)
+    try:
+        with closing(sqlite3.connect(db,timeout=10)) as con,con:
+            con.execute('BEGIN IMMEDIATE')
+            con.execute('CREATE TABLE IF NOT EXISTS known(tab TEXT, rid TEXT, PRIMARY KEY(tab,rid)) WITHOUT ROWID')
+            previous={r[0] for r in con.execute('SELECT rid FROM known WHERE tab=?',(scope,))}
+            _board_check(previous<=seen,'历史行减少，请停止写入并回查完整总表')
+            con.executemany('INSERT INTO known VALUES(?,?)',((scope,x) for x in seen-previous))
+    except sqlite3.Error as exc:
+        raise ValueError('总表历史记录无法核对，停止操作') from exc
+
+
+def _board_route(a,folder,config,node):
+    """Read-only projection, never accept a separate assignment sheet or stale task snapshot."""
+    if not all([a.sheet,a.table_id,a.task,a.head,a.snapshot]):
+        raise ValueError('须先复读唯一总表，提供表标识、本人任务号及最新领取记录')
+    sheet=file_facts(folder,a.sheet)
+    rows=board_read(folder/sheet['路径'])
+    state=_board_state(rows,a.table_id)
+    if any(state['配置'][k]!=config[k] for k in ('目标','空间标识','根目录标识')):
+        raise ValueError('总表与绑定团队或归档位置不符')
+    task=_board_current(state,node,a.task,a.head)
+    _board_remember(a.table_id,rows)
+    raw=read(folder/file_facts(folder,a.snapshot)['路径'])
+    if raw.get('总表摘要')!=sheet['摘要值'] or raw.get('表标识')!=a.table_id:
+        raise ValueError('目录与本轮总表快照不一致')
+    if any(k in raw for k in ('分工','索引','分工表数','索引完整')):
+        raise ValueError('禁止另行导入分工或索引，仅使用指定网盘总表')
+    if task['地区']=='统筹':raise ValueError('统筹审校只读，转交分区执行')
+    # The only authority for assignments and object versions is the checked CSV.
+    return task['地区'],{**raw,'索引':state['索引']}
+
+
+def _held_visits(folder,job,visits):
+    """Defer only a source whose last two independent paths were exhausted."""
+    def stalled(attempts):
+        if len(attempts)<2:return False
+        pair=attempts[-2:]
+        if any(v['结果'] not in ('受阻','无新增') or v['依据号']!=job['依据号'] for v in pair):return False
+        if any(pair[0][key].strip()==pair[1][key].strip() for key in ('方法','网址','摘要值')):return False
+        try:return all(file_facts(folder,h['证据'])['摘要值']==h['摘要值'] for h in pair)
+        except ValueError:return False
+    if job.get('原状态','待核') in ('未查',None):return False
+    unresolved=job.get('未核子任务',[])
+    if not unresolved:return stalled(visits)
+    jobs={sid:[] for sid in unresolved}
+    for entry in visits:
+        sub=entry.get('子任务号')
+        if sub in jobs:jobs[sub].append(entry)
+    job['分栏断点']={sid:attempts[-1] for sid,attempts in jobs.items() if attempts}
+    job['受阻子任务']=[sid for sid,attempts in jobs.items() if stalled(attempts)]
+    job['可续子任务']=[sid for sid in jobs if sid not in job['受阻子任务']]
+    return not job['可续子任务']
+
+
+# 身份只用于跨批次定位。内容版本与任务范围、检索地区和本地编号分开。
+def _identity_label(value, field):
+    import unicodedata
+    if not isinstance(value, str):
+        raise ValueError(field + '缺失')
+    s = re.sub(r'\s+', '', unicodedata.normalize('NFKC', value))
+    if (not present(s) or not re.search(r'[\u3400-\u9fffA-Za-z0-9]', s)
+            or re.fullmatch(r'(?i)(?:n/?a|nan|none|null|unknown|todo|tbd|未填|未定|不限|不详|不明|无文号|未确认|未取得|待定|待确认)', s)
+            or re.search(r'未知|待查|待补|待核|待填|未核|未查明|未检得|未找到|未提供|尚未取得|无法确认|占位符|[?？]|https?://', s, re.I)):
+        raise ValueError(field + '缺失或含占位文本')
+    return s
+
+
+def _policy_url(value):
+    from urllib.parse import parse_qsl, unquote
+    error = '请使用稳定且无敏感参数的政府原文链接'
+    if not isinstance(value, str) or len(value) > 4096 or re.search(r'[\s\x00-\x1f\x7f\\]', value):
+        raise ValueError(error)
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ''
+        if (url.scheme not in ('http', 'https') or url.username is not None
+                or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*gov\.cn', host)
+                or url.port not in (None, 443 if url.scheme == 'https' else 80)):
+            raise ValueError(error)
+        # Only stable document identifiers may take part in the URL.
+        pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True,
+                          errors='strict', max_num_fields=12)
+        for key, val in pairs:
+            if (not re.fullmatch(r'(?i)(?:(?:art(?:icle)?|column|doc|file|site|channel|record|info|content|item|page|news|cat|data|policy|resource)?_?id|uuid|indexcode|year|page|pageno|type|no)', key)
+                    or not re.fullmatch(r'[A-Za-z0-9_./-]{1,160}', val)):
+                raise ValueError(error)
+        path = unquote(url.path, errors='strict')
+        if (re.search(r'%(?![0-9A-Fa-f]{2})', url.path)
+                or re.search(r'(?i)%[0-9a-f]{2}|[?#;\x00-\x1f\x7f\\]|(?:token|password|secret|cookie|signature|ticket|session|credential|auth|api[_-]?key)=', path)
+                or any(seg in ('.', '..') for seg in path.split('/'))
+                or not re.fullmatch(r'[A-Za-z0-9_.:\-\u3400-\u9fff]*', url.fragment)
+                or (not pairs and (not path.strip('/') or re.search(r'(?i)/(?:index|home|list|search)(?:[.]\w+)?/?$', path)))):
+            raise ValueError(error)
+    except (ValueError, UnicodeError):
+        raise ValueError(error) from None
+    return url.scheme + '://' + host + (url.path or '/') + ('?' + url.query if url.query else '')
+
+
+def _policy_number(value):
+    if value is None or (isinstance(value, str) and value.strip() in ('', '无文号')):
+        return ''
+    s = _identity_label(value, '本件文号')
+    s = s.translate(str.maketrans('〔【(〕】)', '[[[]]]'))
+    match = re.fullmatch(r'([\u3400-\u9fffA-Za-z0-9·、-]{1,60})\[((?:19|20|21)[0-9]{2})\]第?([0-9]{1,8})号', s)
+    if match and re.search(r'[\u3400-\u9fffA-Za-z]', match[1]) and int(match[3]):
+        return f'{match[1]}[{match[2]}]{int(match[3])}号'
+    order = re.fullmatch(r'([\u3400-\u9fff、·]{1,60}令)第([0-9]{1,8})号', s)
+    if order and int(order[2]):
+        return f'{order[1]}第{int(order[2])}号'
+    raise ValueError('本件文号未核实或格式不明确，不可代入引用号或临时号')
+
+
+def _policy_attachment(value):
+    import unicodedata
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ''
+    if isinstance(value, str):
+        normalized = unicodedata.normalize('NFKC', value).strip()
+        match = re.fullmatch(r'(?:附件|附表)?\s*([0-9]{1,4})(?:\s*[.:、|\-]\s*|\s+)(.+)', normalized)
+        if match and int(match[1]):
+            label = _identity_label(match[2], '附件名称')
+            if not re.fullmatch(r'(?i)(?:附件|附表|[a-z_-]*)[0-9]+', label):
+                return f'{int(match[1])}|{label}'
+    raise ValueError('附件标识须用原始序号及名称，例如“附件1：申报表”，不可用本地附件号')
+
+
+def policy_key(row):
+    """Build a cross-collector document key. It is not a version identifier."""
+    area = _identity_label(row.get('发文地区'), '发文地区')
+    parts = area.split('/')
+    for part in parts:
+        _identity_label(part, '发文地区')
+    if len(parts) > 1 and parts[0] in ('北京市', '天津市', '上海市', '重庆市') and parts[1] == parts[0]:
+        parts.pop(1)
+    issuer = _identity_label(row.get('制发机关'), '制发机关')
+    number = _policy_number(row.get('本件文号'))
+    title = _identity_label(row.get('标题'), '标题')
+    url = _policy_url(row.get('原文链接'))
+    attachment = _policy_attachment(row.get('附件标识'))
+    if not attachment and row.get('附件号') not in (None, ''):
+        raise ValueError('附件号不能代替原始附件标识')
+    identity = ['policy-v1', '/'.join(parts), issuer, ['number', number] if number else ['source', title, url], attachment]
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def _strong_etag(value):
+    return isinstance(value, str) and re.fullmatch(r'"[\x21\x23-\x7e\x80-\xff]+"', value) is not None
+
+
+def compare_source(candidate, stored):
+    """Compare reported observations only. The caller verifies the stored file and probe provenance."""
+    wait = '待核变更'
+    try:
+        if policy_key(candidate) != policy_key(stored):
+            return wait, '身份键不同，不能据此合并'
+    except ValueError:
+        return wait, '需先核实发文信息及公开原始网址'
+    digest = stored.get('摘要值')
+    def valid_sha(value):
+        return isinstance(value, str) and re.fullmatch('[a-fA-F0-9]{64}', value) is not None
+    if not valid_sha(digest):
+        return wait, '缺少已回查原件的有效 SHA-256'
+    previous = stored.get('源摘要')
+    if previous not in (None, '') and (not valid_sha(previous) or previous.lower() != digest.lower()):
+        return wait, '已存原件与历史源摘要不一致，先复核资料库副本'
+    if candidate.get('本轮实测') is not True:
+        return wait, '缺本轮来源核验记录，沿用历史副本并标记时点'
+    status = candidate.get('HTTP状态')
+    if status not in (None, '') and (type(status) is not int or status not in (200, 304)):
+        return wait, '来源响应未正常核实'
+    observed = candidate.get('源摘要')
+    same_bytes = None
+    if observed not in (None, ''):
+        if not valid_sha(observed):
+            return wait, '本轮官方原始字节 SHA-256 无效'
+        same_bytes = digest.lower() == observed.lower()
+    same_url = _policy_url(candidate['原文链接']) == _policy_url(stored['原文链接'])
+    before, now = stored.get('ETag'), candidate.get('ETag')
+    same_tag = None
+    if status == 304:
+        if (not same_url or not _strong_etag(before) or candidate.get('If-None-Match') != before
+                or now not in (None, '', before)):
+            return wait, '304 未对应同一网址及已存强 ETag'
+        same_tag = True
+    elif status == 200 and same_url and _strong_etag(before) and _strong_etag(now):
+        same_tag = before == now
+    if same_bytes is not None and same_tag is not None and same_bytes != same_tag:
+        return wait, '来源摘要和强 ETag 信号矛盾，保留两项记录并复核'
+    if same_bytes is not None:
+        return ('复用', '本轮源摘要与已存原件一致') if same_bytes else ('补抓更新', '原始字节已变化，另存快照并核对受影响条款')
+    if same_tag is not None:
+        return ('复用', '同一原文地址的强 ETag 校验一致') if same_tag else ('补抓更新', '同址强 ETag 已变化，需核对版本及实际条款')
+    return wait, '无可靠变更信号，沿用历史副本，不以链接、题名或网页时间确认版本'
+
+
+def local_slot(home, team, kind, key, run, op, token=None, now=None, proof=None):
+    """同一系统用户的跨进程租约。上层核实远端回执后才可结算或重开。"""
+    import secrets
+    import sqlite3
+    import time
+    from contextlib import closing
+
+    def is_id(value):
+        return isinstance(value, str) and re.fullmatch('[0-9a-fA-F]{64}', value)
+
+    def sha(value):
+        return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+    def result(status, lease=None, expires=None):
+        return {'状态':status, '令牌':lease, '到期':expires}
+
+    if not (is_id(team) and is_id(key) and isinstance(run, str) and run.strip()):
+        raise ValueError('须指定团队摘要、任务摘要与运行标识')
+    if kind not in ('栏目','抓取','上传') or not (
+            op in ('claim','confirm','release') or
+            (kind == '上传' and op in ('sending','settle','reopen'))):
+        raise ValueError('不支持的租约操作')
+    if op == 'reopen' and not is_id(proof):
+        raise ValueError('重新领取前须核实远端缺失并传入核验证据摘要')
+
+    # Fixed local paths only. SQLite also creates sidecar files next to the database.
+    root = Path(home)
+    for part in ('', '.workbuddy', 'skill-state', 'low-altitude-policy'):
+        root = root / part
+        if part:
+            root.mkdir(mode=0o700, exist_ok=True)
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info,'st_file_attributes',0) & 0x400:
+            raise ValueError('租约目录含链接、重解析点或非目录')
+    db = root / 'leases.sqlite3'
+    for suffix in ('', '-journal', '-wal', '-shm'):
+        try:
+            info = Path(str(db) + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info,'st_file_attributes',0) & 0x400):
+            raise ValueError('租约数据库路径异常')
+
+    slot = (team.lower(), kind, key.lower())
+    owner = sha(run)
+    try:
+        with closing(sqlite3.connect(db, timeout=10)) as con, con:
+            con.execute('PRAGMA trusted_schema=OFF')
+            con.execute('BEGIN IMMEDIATE')
+            con.execute('''CREATE TABLE IF NOT EXISTS leases (
+                team TEXT, kind TEXT, item TEXT, owner TEXT, ticket TEXT, until INTEGER,
+                phase TEXT NOT NULL CHECK(phase IN ('held','sending','done')),
+                PRIMARY KEY(team,kind,item)) WITHOUT ROWID''')
+            timestamp = int(time.time() if now is None else now)
+            deadline = timestamp + 900
+            where = ' WHERE team=? AND kind=? AND item=?'
+            row = con.execute('SELECT owner,ticket,until,phase FROM leases'+where, slot).fetchone()
+            mine = bool(row and row[0] == owner and is_id(token)
+                        and secrets.compare_digest(row[1], sha(token)))
+            if row and row[3] in ('sending','done'):
+                # Never time out an uncertain upload. A crash can leave the remote write in flight.
+                if op == 'reopen' and mine:
+                    con.execute('DELETE FROM leases'+where, slot)
+                    return result('已释放')
+                if op == 'settle' and mine:
+                    con.execute("UPDATE leases SET phase='done'"+where, slot)
+                    return result('已核')
+                if op in ('reopen','settle'):
+                    return result('失效')
+                return result('待核' if row[3] == 'sending' else '已核')
+            if not row or row[2] <= timestamp:
+                if op != 'claim' or token is not None:
+                    return result('失效')
+                ticket = secrets.token_hex(32)
+                con.execute("INSERT OR REPLACE INTO leases VALUES (?,?,?,?,?,?,'held')",
+                            (*slot, owner, sha(ticket), deadline))
+                return result('获准', ticket, deadline)
+            if not mine:
+                return result('占用', expires=row[2]) if op == 'claim' and token is None else result('失效')
+            if op in ('claim','confirm'):
+                con.execute('UPDATE leases SET until=?'+where, (deadline,*slot))
+                return result('获准', token, deadline)
+            if op == 'release':
+                con.execute('DELETE FROM leases'+where, slot)
+                return result('已释放')
+            if op == 'sending':
+                con.execute("UPDATE leases SET phase='sending', until=NULL"+where, slot)
+                return result('获准', token)
+            return result('失效')
+    except sqlite3.Error as exc:
+        raise ValueError('无法确认本机排他状态，请保留任务并停止当前操作') from exc
+
+
+def _fp(data):
+    return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def _guard_path(p):
+    if p.is_symlink() or (p.exists() and (getattr(p.lstat(),'st_file_attributes',0)&0x400
+            or not p.is_file() or p.lstat().st_nlink!=1)):
+        raise ValueError('本地状态文件含链接或类型异常')
+    return p
+
+
+def _collab_home():
+    import secrets
+    root=Path.home()
+    for part in ('','.workbuddy','skill-state','low-altitude-policy'):
+        root=root/part
+        if part:root.mkdir(mode=0o700,exist_ok=True)
+        if root.is_symlink() or not root.is_dir() or getattr(root.lstat(),'st_file_attributes',0)&0x400:
+            raise ValueError('本地协作状态目录异常')
+    ident=_guard_path(root/'node.json')
+    if not ident.exists():
+        try:write(ident,{'节点':secrets.token_hex(16)})
+        except FileExistsError:pass
+    node=read(ident)['节点']
+    if not re.fullmatch('[0-9a-f]{32}',node):raise ValueError('本地节点无效')
+    return root,node
+
+
+def _team_readback(folder,rel,config,snap):
+    proof=file_facts(folder,rel)
+
+    if (any(snap.get(k)!=config[k] for k in ('目标','空间标识','根目录标识'))
+            or snap.get('目录完整') is not True):
+        raise ValueError('团队目录、索引或唯一分工未确认，不能按空库处理')
+    stamp=datetime.fromisoformat(snap['读取时间'].replace('Z','+00:00'))
+    if not stamp.tzinfo or not -30<=(datetime.now(timezone.utc)-stamp).total_seconds()<=180:
+        raise ValueError('请重新读取团队资料并保留带时区的本轮时间')
+    files={};by_sha={};paths=set();index={};covered=set()
+    for f in snap['远端文件']:
+        uid,sha,path=f['文件标识'],f['摘要值'],f['远端路径']
+        if (not present(uid) or uid in files or f.get('已核') is not True
+                or not re.fullmatch('[a-f0-9]{64}',sha) or not count(f['大小']) or not f['大小']
+                or not path.startswith(config['目标']+'/') or '\\' in path
+                or any(x in ('','.','..') for x in path.split('/')) or path.casefold() in paths):
+            raise ValueError('远端原件路径、标识、大小或摘要未核实')
+        files[uid]=f
+        paths.add(path.casefold())
+        by_sha.setdefault(sha,[]).append(f)
+    for row in snap['索引']:
+        uid=row['文件标识']
+        if uid not in files or files[uid]['摘要值']!=row['摘要值']:
+            raise ValueError('索引与远端实物不一致，请核实缺件或移动')
+        covered.add(uid)
+        if row.get('历史') is True:continue
+        k=policy_key(row)
+        if k in index:raise ValueError('同一政策有多个当前副本，请核对版本')
+        index[k]=row
+    if not isinstance(snap['远端文件'],list) or not isinstance(snap['索引'],list):
+        raise ValueError('索引和远端文件须为数组')
+    return files,by_sha,paths,index,sorted(set(files)-covered),proof['摘要值']
+
+
+def _team_choices(records,index,by_sha):
+    choices={}
+    for row in records:
+        k=policy_key(row)
+        if k in choices:
+            if row!=choices[k][0]:raise ValueError('同一政策的观测或来源冲突，先合并核对')
+            continue
+        old=index.get(k)
+        item={'政策键':k,'标题':row['标题'],'附件标识':row.get('附件标识','')}
+        if old:
+            action,why=compare_source(row,old)
+            item.update(文件标识=old['文件标识'],摘要值=old['摘要值'])
+        else:
+            action,why='补抓缺失','完整索引未命中'
+            for other in index.values():
+                if (_policy_attachment(row.get('附件标识'))==_policy_attachment(other.get('附件标识'))
+                      and (_policy_url(row['原文链接'])==_policy_url(other['原文链接'])
+                           or (_identity_label(row['发文地区'],'地区')==_identity_label(other['发文地区'],'地区')
+                               and _identity_label(row['标题'],'标题')==_identity_label(other['标题'],'标题')))):
+                    action,why='待核身份','同源地址或同区同名，请核对文号和制发机关'
+                    break
+        if (action in ('补抓缺失','补抓更新') and row.get('本轮实测') is True
+                and str(row.get('源摘要','')).lower() in by_sha):
+            same=by_sha[row['源摘要'].lower()][0]
+            action,why='复用','团队内已有同摘要字节，仅复核并关联索引'
+            item.update(文件标识=same['文件标识'],摘要值=same['摘要值'])
+        item.update(处置=action,原因=why)
+        choices[k]=(row,item)
+    return choices
+
+
+def collab_run(a,plan,rows):
+    """Offline gate only. WorkBuddy is responsible for current remote observations and writes."""
+    import secrets
+    folder=a.folder.resolve()
+    work=a.workspace.resolve()
+    scope=plan['范围号']
+    if (not folder.is_relative_to(work) or work==Path(work.anchor)
+            or scope!=rows['范围号'] or scope!=digest({k:v for k,v in plan.items() if k!='范围号'})):
+        raise ValueError('工作空间或批次不符')
+    config=read(_guard_path(work/'政策归档目标.json'))
+    if (config.get('工作空间')!=str(work) or not re.fullmatch(r'资料库/团队资料/[^/\\]+/[^/\\]+',config['目标'])
+            or any(x in ('.','..') for x in config['目标'].split('/'))
+            or not all(present(config.get(k)) for k in ('空间标识','根目录标识'))):
+        raise ValueError('仅能本地处理，请核对工作空间和稳定团队标识')
+    team=_fp([config['空间标识'],config['根目录标识']])
+    root,node=_collab_home()
+    base={'范围号':scope,'格式':'policy-1.2','节点':node,'目标':config['目标']}
+    if a.action=='init':
+        return {**base,'说明':'仅显示本机节点，未指定归档端，未读写远端'}
+    if not a.snapshot:raise ValueError('须先在团队资料回查分工、索引和原件目录')
+    region,snap=_board_route(a,folder,config,node)
+    files,by_sha,paths,index,unknown,proof=_team_readback(folder,a.snapshot,config,snap)
+    base.update(本机归档地区=region,任务号=a.task,领取记录=a.head,未入索引=unknown)
+    if unknown and a.action not in ('settle','plan'):
+        raise ValueError('存在未入索引原件，先对账，禁止重复采集或上传')
+    areas={}
+    for task in plan['地区与检索组']:
+        area=task['地区']
+        k=_fp(['栏目',area])
+        areas.setdefault(k,{'地区':area,'栏目区键':k,'本机负责':area==region,'任务号':[]})['任务号'].append(task['任务号'])
+    if not any(x['本机负责'] for x in areas.values()):raise ValueError('本批次未包含所领地区')
+    records=[]
+    if a.candidates:
+        received=read(folder/file_facts(folder,a.candidates)['路径'])
+        if received['范围号']!=scope or not isinstance(received['候选'],list):raise ValueError('候选与批次不符')
+        records=received['候选']
+    choices=_team_choices(records,index,by_sha)
+    allowed={k:r for k,(r,item) in choices.items() if item['处置'] in ('补抓缺失','补抓更新')}
+    def pending(k):
+        return _guard_path(root/('pending-'+team+'-'+k+'.json'))
+    def unresolved(k):
+        return pending(k).exists() and read(pending(k))['摘要值'] not in by_sha
+    if a.action=='plan':
+        requests=[]
+        for k,(r,item) in choices.items():
+            if unknown:item['处置']='先对账'
+            elif k in allowed:
+                if r['发文地区']==region and unresolved(k):item['处置']='本机已取待归档'
+                elif r['发文地区']!=region:
+                    item['处置']='转对应地区'
+                    requests.append({'政策键':k,**{v:r[v] for v in ('发文地区','制发机关','标题','本件文号','原文链接','附件标识') if v in r}})
+        detail={**base,'运行号':secrets.token_hex(16),'栏目分工':list(areas.values()),
+                '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
+                '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
+        save_state(managed(folder)/'团队查重.json',detail)
+        return detail
+    key=a.key
+    run=a.run
+    if not key or not re.fullmatch('[0-9a-f]{64}',key) or not run or not re.fullmatch('[0-9a-f]{32}',run):
+        raise ValueError('需要计划产生的运行号以及栏目区键、政策键或文件摘要')
+    upload=a.action in ('upload','settle','reopen')
+    kind='上传' if upload else a.kind
+    if kind=='抓取' and (key not in choices or choices[key][0]['发文地区']!=region):
+        raise ValueError('外区原件只可复用或转对应任务')
+    if kind=='栏目' and not areas.get(key,{}).get('本机负责'):raise ValueError('只可处理本人负责的栏目')
+    if kind=='抓取' and a.action in ('take','confirm'):
+        if key not in allowed:raise ValueError('未确认缺失或更新，禁止抓取')
+        if unresolved(key):raise ValueError('本机已有待归档原件，先使用原件对账')
+    def slot(op,token=None,proof=None):
+        return local_slot(root.parents[2],team,kind,key,run,op,token,proof=proof)
+    ticket=_guard_path(root/('ticket-'+_fp([team,kind,key,run])+'.json'))
+    def grant():
+        saved=slot('claim')
+        if saved['状态']=='获准':
+            save_state(ticket,{'格式':'policy-1.2','范围号':scope,'任务号':a.task,'凭证':saved['令牌']})
+        return saved
+    def local_token():
+        info=read(ticket)
+        if info['范围号']!=scope or info.get('任务号')!=a.task:raise ValueError('分工或批次已变更，暂停核对')
+        return info['凭证']
+    extra={}
+    if upload:
+        items,_=team_candidates(folder,rows)
+        obj=next((x for x in items if x['摘要值']==key),None)
+        if not obj:raise ValueError('仅处理当前已审、合格的公开原件')
+        if not any(v.get('版本号')==obj['版本号'] and v.get('发文地区')==region for v in rows['文件版本']):
+            raise ValueError('不得归档外区原件')
+        suffix=obj['相对目录']+'/'+obj['文件名']
+        path=config['目标']+'/'+suffix
+        remote=by_sha.get(key,[])
+        if a.action=='settle':
+            verified=[f for f in remote if f['大小']==obj['大小'] and f['远端路径']==path]
+            if len(verified)!=1:raise ValueError('远端路径、字节和摘要未核实，保留待核，不要重发')
+            result=slot('settle',local_token())
+            if result['状态']=='已核':extra={'回执':verified[0]}
+        elif a.action=='reopen':
+            if remote or path.casefold() in paths or not a.no_inflight:
+                raise ValueError('须核实远端确实缺失且原传输已结束，禁止盲目重传')
+            result=slot('reopen',local_token(),proof)
+            extra={'复查凭据':proof}
+        elif remote:
+            return {'状态':'复用','文件标识':[f['文件标识'] for f in remote],'允许上传':False}
+        else:
+            if path.casefold() in paths:raise ValueError('同名异件，禁止覆盖')
+            parent=next(v for v in rows['文件版本'] if v['版本号']==obj['版本号'])
+            identity={k:parent.get(k) for k in ('发文地区','制发机关','本件文号','标题')}
+            identity['原文链接']=obj['原文链接']
+            if obj['附件号']:
+                annex=next(v for v in rows['附件'] if v['附件号']==obj['附件号'])
+                identity.update(附件标识=annex.get('附件标识'),附件号=obj['附件号'])
+            pk=policy_key(identity)
+            candidate=allowed.get(pk)
+            if (not candidate or _policy_url(candidate['原文链接'])!=_policy_url(obj['原文链接'])
+                    or (candidate.get('源摘要') and candidate['源摘要'].lower()!=key)):
+                raise ValueError('缺本轮对应候选或来源已变化，请重新比较后再归档')
+            stage='续查/待上传/'+suffix
+            if file_facts(folder,stage)['摘要值']!=key:raise ValueError('待上传文件已改变')
+            result=grant()
+            if result['状态']=='获准':
+                result=slot('sending',result['令牌'])
+                if result['状态']=='获准':
+                    identity.pop('附件号',None)
+                    extra={'暂存路径':stage,'远端路径':path,'索引草稿':{**identity,'摘要值':key}}
+    elif a.action=='take':
+        result=grant()
+    elif a.action=='done':
+        if kind!='抓取' or not a.file:raise ValueError('本操作只登记已取得原件')
+        data=file_facts(folder,a.file)
+        if not data['路径'].startswith('evidence/'):raise ValueError('原件须在 evidence 下')
+        token=local_token()
+        result=slot('confirm',token)
+        if result['状态']=='获准':
+            save_state(pending(key),{'格式':'policy-1.2','范围号':team,'摘要值':data['摘要值'],
+                                     '原件':str(folder/data['路径'])})
+            result=slot('release',token)
+    else:
+        result=slot(a.action,local_token())
+    result.pop('令牌',None)
+    return {**result,**extra,'允许上传':a.action=='upload' and result['状态']=='获准'}
+
+
+def check_links(data):
+    """识别有文本依据的串区和泛指引用疑点，不自动改挂、取消或确认关系。"""
+    import unicodedata
+
+    def area(row):
+        raw = row.get('发文地区')
+        path = _region_path(raw if present(raw) else row.get('地区'))
+        # 旧表有“某市某县”连写。按同一上级建别名，避免上级项目在下辖地区实施时报错。
+        if '/' not in path:
+            path = re.sub(r'^(.+?市)(.{1,}[区县市旗])$', r'\1/\2', path)
+        return path
+
+    def normalized(value):
+        if not present(value):
+            return ''
+        return re.sub(r'[\s〔〕【】\[\]()《》]', '', unicodedata.normalize('NFKC', value))
+
+    issues = []
+    docs = {r['版本号']: r for r in data.get('文件版本', []) if present(r.get('版本号'))}
+    regions = {k: {'地区': area(v)} for k, v in docs.items()}
+    peers = matching_index(regions)
+    owners = {}
+    for clause in data.get('条款', []):
+        if present(clause.get('条款号')) and clause.get('版本号') in regions:
+            owners.setdefault(clause['条款号'], set()).add(regions[clause['版本号']]['地区'])
+    for row in data.get('资金批次', []):
+        key = row.get('记录号')
+        areas = owners.get(row.get('条款号'), set())
+        if not present(key) or len(areas) != 1:
+            continue
+        source = next(iter(areas))
+        parent, _, own = source.rpartition('/')
+        if not own.endswith(('市', '区', '县', '旗')) or own.endswith('自治区'):
+            continue
+        if any(present(row.get(k)) and not re.search(r'待补|待核|未提供|不详|未知', row[k])
+               for k in ('跨区依据', '适用依据')):
+            continue
+        text = ' '.join(row[k] for k in ('适用地区', '地区', '批次', '对象') if present(row.get(k)))
+        hits = {region for name, region in peers.get(parent, {}).items()
+                if name in text and region.endswith(('市', '区', '县', '旗'))
+                and (parent or (own.endswith('市') == region.endswith('市')))}
+        if hits and source not in hits:
+            names = '、'.join(sorted(x.rsplit('/', 1)[-1] for x in hits))
+            issues.append(('资金批次', key, f'资金地区疑似错配，{row["条款号"]}属{own}，批次或对象提及{names}，请核对条款或补跨区依据'))
+
+    for row in data.get('引用关系', []):
+        if (row.get('结论') != '已核' or not present(row.get('关系号')) or
+                row.get('关联类型') not in ('引用','制定依据','实施依据','落实','申报依据','明示引用','执行依据')):
+            continue
+        upstream = docs.get(row.get('起点版本'))
+        evidence = normalized(row.get('证据'))
+        if not upstream or not re.search('部署|会议精神|上级要求|相关要求|有关精神|同上', evidence):
+            continue
+        refs = [normalized(upstream.get(k)) for k in ('本件文号', '标题')]
+        if not any(ref and ref in evidence for ref in refs):
+            issues.append(('引用关系', row['关系号'], '引用表述笼统，请补上游题名或文号及两端证据定位'))
+    return issues
+
+
+def legacy_links(folder: Path):
+    """只读旧表。清单条款只匹配明确标注的编号，不根据序号、行序推算版本。"""
+    folder = Path(folder)
+
+    def records(name):
+        if not (folder / name).is_file():
+            return []
+        file_facts(folder, name)
+        with (folder / name).open(encoding='utf-8-sig', newline='') as f:
+            reader = csv.DictReader(f)
+            if len(set(reader.fieldnames or [])) != len(reader.fieldnames or []):
+                raise ValueError('旧版 CSV 列名重复')
+            rows = list(reader)
+            if any(None in r or None in r.values() for r in rows):
+                raise ValueError('旧版 CSV 列数异常')
+            return rows
+
+    docs = records('政策有效性清单.csv')
+    clauses = []
+    catalogs = [rows for p in sorted(folder.glob('*_v2.csv'))
+                if (rows := records(p.name)) and {'政策名称', '要点与关联'} <= rows[0].keys()]
+    if len(catalogs) > 1:
+        raise ValueError('多份政策清单，请按批次分别复核')
+    for i, policy in enumerate(catalogs[0] if catalogs else []):
+        refs = re.findall(r'CL-[A-Za-z0-9_-]+', policy.get('要点与关联', ''))
+        if refs:
+            # 临时键只服务条款→地区反查，引用关系始终使用有效性清单的原始版本号。
+            key = f'清单行/{i + 2}'
+            docs.append({'版本号': key, '地区': policy.get('地区')})
+            clauses.extend({'条款号': ref, '版本号': key} for ref in refs)
+    return check_links({'文件版本': docs, '条款': clauses, '资金批次': records('资金批次.csv'),
+                        '引用关系': records('政策关联关系.csv')})
+
+
+def legacy_review(folder: Path) -> dict:
+    """Read one legacy export in place. Never merge it into a live batch."""
+    folder = Path(folder)
+    issues = {}
+    def note(reason, key):
+        issues.setdefault(reason, set()).add(key)
+
+    def records(name):
+        if not (folder/name).exists():
+            return []
+        file_facts(folder, name)
+        with (folder/name).open(encoding='utf-8-sig', newline='') as f:
+            reader = csv.DictReader(f)
+            if len(set(reader.fieldnames or [])) != len(reader.fieldnames or []):
+                raise ValueError('旧版 CSV 列名重复')
+            rows = list(reader)
+            if any(None in r or None in r.values() for r in rows):
+                raise ValueError('旧版 CSV 列数异常')
+            return rows
+
+    originals = records('原件清单.csv')
+    attachments = records('附件资料库清单.csv')
+    validity = records('政策有效性清单.csv')
+    catalogs = [rows for p in sorted(folder.glob('*_v2.csv'))
+                if (rows := records(p.name)) and {'政策名称','核验级别'} <= rows[0].keys()]
+    if len(catalogs)>1:
+        raise ValueError('多份政策清单，请按批次分别复核')
+    policies = catalogs[0] if catalogs else []
+    if not any((originals,attachments,validity,policies)):
+        raise ValueError('未找到可识别的旧版清单')
+    def day(text):
+        try:
+            return iso(text)
+        except ValueError:
+            return None
+    # 从报告明确标注的基准日取值，文件名、更新时间和本机日期均不代替基准日。
+    dates = set()
+    for p in folder.glob('*_v2.md'):
+        _evidence_snapshot(folder,p.name,hash_bytes=False)
+        with p.open(encoding='utf-8-sig') as f:
+            dates.update(d for v in re.findall(r'基准日[\s：:]*(\d{4}-\d{2}-\d{2})', f.read(1024))
+                         if (d:=day(v)))
+    asof = next(iter(dates)) if len(dates)==1 else None
+    if len(dates)>1:note('基准日冲突，未比较期间','报告')
+    def rel(r):
+        return (r.get('本地文件') or r.get('路径') or r.get('证据') or '').replace('\\','/')
+    def checksum(r):
+        return (r.get('SHA256') or r.get('摘要值') or '').strip().lower()
+    paths, known, cache = {}, {}, {}
+    for r in originals:
+        paths.setdefault(rel(r),set()).add(r.get('版本号',''))
+        known.setdefault(r.get('版本号',''),set()).add(r.get('标题',''))
+    storage = Counter()
+    hashes, verified = set(), set()
+    def inspect(rows, annex=False):
+        declared, passed, versions = set(), set(), set()
+        stats = Counter()
+        for i,r in enumerate(rows,1):
+            path, sha, vid = rel(r), checksum(r), r.get('版本号','')
+            key = (r.get('附件号') if annex else vid) or ('行'+str(i))
+            if vid:versions.add(vid)
+            if annex:
+                hint = r.get('定位','')+' '+r.get('角色','')
+                kind = ('独立件' if re.search('独立附件|独立下载|单独文件',hint) and not re.search('无独立|非独立|无单独',hint)
+                        else '网页内嵌' if re.search('网页|HTML',hint,re.I) and '内嵌' in hint
+                        else '页内定位' if re.search(r'第?\s*\d+\s*页',hint) and vid in paths.get(path,())
+                        else '其他内嵌' if '内嵌' in hint else '形态待核')
+                storage[kind]+=1
+                if not present(r.get('定位')):note('附件缺定位',key)
+                if originals and vid not in known:note('附件未匹配原件版本',key)
+                if path in paths and vid not in paths[path]:note('附件跨版本复用待查',key)
+            valid = bool(re.fullmatch(r'[a-f0-9]{64}',sha))
+            if valid:declared.add(sha)
+            else:note('摘要缺失或格式异常',key)
+            if path not in cache:
+                try:
+                    if not path.startswith('evidence/'):
+                        raise ValueError('需复核证据目录')
+                    facts,head,tail = _evidence_snapshot(folder,path)
+                    cache[path] = (facts, _content_warning(facts,head,tail))
+                except ValueError as exc:
+                    cache[path] = (None, '本地缺件行数' if isinstance(exc.__cause__,FileNotFoundError) else '未核行数')
+            facts,warning = cache[path]
+            if not facts:
+                stats[warning]+=1
+                if warning=='未核行数':note('路径、文件类型或读取权限待核',key)
+            elif (valid and facts['摘要值']!=sha) or (r.get('字节') and str(facts['大小'])!=r['字节'].strip()):
+                stats['错配行数']+=1
+                note('字节数或摘要错配',key)
+            elif not valid or warning:
+                stats['未核行数']+=1
+                if warning:note('证据内容或格式异常',key)
+            else:
+                passed.add(sha)
+                stats['本地核符行数']+=1
+        hashes.update(declared)
+        verified.update(passed)
+        return {'登记行数':len(rows),'版本数':len(versions),'登记独立摘要数':len(declared),
+                '本地核符独立摘要数':len(passed),
+                **{k:stats[k] for k in ['本地核符行数','本地缺件行数','错配行数','未核行数']}}
+
+    main, extra = inspect(originals), inspect(attachments,True)
+    main['含PDF的登记版本数'] = len({r.get('版本号') for r in originals
+                                if r.get('版本号') and rel(r).lower().endswith('.pdf')})
+    extra['登记形态'] = dict(storage)
+    bypath = {}
+    for r in originals+attachments:
+        if rel(r) and checksum(r):bypath.setdefault(rel(r),set()).add(checksum(r))
+    if any(len(h)>1 for h in bypath.values()):
+        note('同路径登记不同摘要',str(sum(len(h)>1 for h in bypath.values()))+'处')
+    refs = {}
+    for r in validity:
+        key = r.get('版本号','') or '缺号'
+        if key in refs:note('效力清单重复版本号',key)
+        refs[key] = r
+        status = r.get('状态','')
+        basis = r.get('效力依据','')+' '+r.get('风险与变动','')
+        start,end = day(r.get('施行')),day(r.get('届满'))
+        if start and end and start>end:note('施行晚于届满',key)
+        if status in ('现行','有效','现行有效','部分修改'):
+            if asof and start and start>asof:note('施行晚于基准日',key)
+            if asof and end and end<asof:note('登记届满日已过，区分文件效力与奖补执行期',key)
+            if re.search('征求意见稿|拟废止',basis):note('征求稿或拟废止需追正式文件',key)
+            if re.search('未检得废止|未见废止|未发现废止',basis):note('未检得废止不能单独证明现行',key)
+            if re.search('未载.{0,12}全文|未见全文|未取得全文',basis):note('全文依据不足',key)
+            if '政府工作报告' in r.get('标题',''):note('工作报告与规范性文件应分列',key)
+    counts = Counter(r.get('版本号') for r in attachments)
+    for p in policies:
+        key = p.get('序号') or '缺号'
+        if not p.get('核验级别','').startswith('A'):
+            if p.get('效力状态') in ('现行','现行有效','有效'):note('线索级记录存在确定效力表述',key)
+            continue
+        matches = paths.get(rel(p),set())
+        if not rel(p) or len(matches)!=1:
+            note('原件级记录与路径未唯一对应',key)
+            continue
+        vid = next(iter(matches))
+        if p['政策名称'] not in known[vid]:note('同路径题名不一致需核',key)
+        n = re.search(r'附件\s*(\d+)\s*件',p.get('要点与关联',''))
+        if n and int(n[1])!=counts[vid]:note('清单附件数与登记不一致',key)
+        if vid in refs:
+            states = {p.get('效力状态'),refs[vid].get('状态')}
+            if states & {'现行有效','现行','有效'} and states & {'已废止','待施行','已失效'}:
+                note('两表效力状态矛盾',key)
+            for a,b in [('施行日期','施行'),('有效期至','届满')]:
+                x,y=day(p.get(a)),day(refs[vid].get(b))
+                if x and y and x!=y:note('两表日期不一致',key)
+    return {'基准日':str(asof) if asof else None,'政策行数':len(policies),
+            '政策分级':dict(Counter(r['核验级别'] for r in policies)),
+            '原件':main,'附件':extra,
+            '合并':{'登记独立摘要数':len(hashes),'本地核符独立摘要数':len(verified)},
+            '效力状态':dict(Counter(r.get('状态','') for r in validity)),
+            '疑点':{k:sorted(v) for k,v in issues.items()},
+            '说明':'只读对账。缺件只指本次所给目录。核符仅指字节及基础格式，登记摘要、附件定位与效力均不代表已完成实质核验。'}
+
+
+def pool_channels(folder, plan, rows):
+    """只规划可共用的列表遍历，逐任务保留独立的候选处置和证据入口。"""
+    from urllib.parse import unquote_plus
+    scope = plan.get('范围号')
+    if (not scope or rows.get('范围号') != scope or
+            digest({k:v for k,v in plan.items() if k != '范围号'}) != scope):
+        raise ValueError('计划或结果范围不一致，停止合并')
+    tasks = {t['任务号']:t for t in plan['地区与检索组']}
+    if not tasks or len(tasks) != len(plan['地区与检索组']):
+        raise ValueError('计划任务为空或重复')
+    check_baseline(folder, plan)
+    columns = load_channels(folder, scope, tasks)
+    logs = {}
+    for row in rows['检索日志']:
+        key = row['任务号']
+        if key not in tasks or key in logs:
+            raise ValueError('日志任务号重复或错批，请先复核')
+        logs[key] = row.get('状态')
+    def target(t):
+        return {**{k:t.get(k) for k in ('任务号','地区','检索组','种子词')},
+                '原状态':logs.get(t['任务号'])}
+    registered, pools = set(), {}
+    for sid, sub in sorted(columns.items()):
+        tid = sub['任务号']
+        registered.add(tid)
+        t = tasks[tid]
+        source = {'地区':t['地区'], **{k:sub.get(k) for k in
+                  ('机关','网址','栏目','文种','起始','截止','筛选条件')}}
+        url, filters = source['网址'], source['筛选条件']
+        if not validurl(url) or re.search(
+                r'(?i)(?:[?&#;]|^)(?:access[_-]?token|token|auth|cookie|session|password|'
+                r'ticket|signature|api[_-]?key)=', unquote_plus(url)):
+            raise ValueError(sid+' 须使用无凭据的公开栏目网址')
+        if not all(present(source[k]) for k in ('地区','机关','栏目','文种')):
+            raise ValueError(sid+' 缺栏目范围字段')
+        start, stop = iso(source['起始']), iso(source['截止'])
+        if not start or not stop or start > stop:
+            raise ValueError(sid+' 栏目时间片无效')
+        # Keep every query parameter, its order, and fragment. A keyword search is not a list.
+        search = (any(sub.get(k) for k in ('实际检索词','检索词','关键词','查询词')) or
+                  re.search(r'(?i)[?&#;](?:q|kw|keyword[s]?|search(?:word|key)?|query|word|检索词|关键词)=',
+                            unquote_plus(url)) or
+                  re.search('检索词|关键词|关键字|查询词|全文检索', str(filters)))
+        share = (sub.get('分页方式') == '完整列表' and (filters == '无' or present(filters))
+                 and not search and sub.get('地区',t['地区']) == t['地区']
+                 and sub.get('检索组',t['检索组']) == t['检索组']
+                 and sub.get('来源地区',t['地区']) == t['地区'])
+        identity = ['list-v1', source] if share else ['single-v1', scope, tid, sid, sub]
+        pool_key = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False,
+                                               separators=(',',':')).encode()).hexdigest()
+        unit = pools.setdefault(pool_key, {'栏目键':pool_key, '可共享':share, **source, '回填':[]})
+        unit['回填'].append({**target(t), '子任务号':sid, '证据':sub.get('证据'),
+                              '分页方式':sub.get('分页方式'), '实际检索词':sub.get('实际检索词')})
+    missing = [target(t) for key,t in tasks.items() if key not in registered]
+    return {'范围号':scope, '计划组合':len(tasks), '已登记子任务':len(columns),
+            '待登记任务':missing, '分页批数':len(pools), '可少翻批数':len(columns)-len(pools),
+            '分页批次':list(pools.values()),
+            '说明':'仅为遍历调度，未查证实际网页。待登记任务单独补建，所有回填项仍需逐组核对。'}
 
 
 def main():
@@ -1027,17 +2281,27 @@ def main():
     r=sub.add_parser('replay');r.add_argument('csv',type=Path)
     for c in (p,r):
         c.add_argument('--start',required=True);c.add_argument('--as-of',required=True);c.add_argument('--out',type=Path,required=True)
-    for name in ('audit','next','hash','fork','team'):
+    for name in ('audit','next','hash','fork','team','legacy','pool','collab'):
         q=sub.add_parser(name);q.add_argument('folder',type=Path)
         if name=='audit':
             q.add_argument('--export',type=Path);q.add_argument('--strict',action='store_true')
         elif name=='hash':q.add_argument('relative',nargs='+')
         elif name=='fork':q.add_argument('--out',type=Path,required=True)
+        elif name in ('legacy','pool'):pass
+        elif name=='collab':
+            q.add_argument('--workspace',type=Path,required=True)
+            for k in ('sheet','table-id','task','head'):q.add_argument('--'+k)
+            q.add_argument('--snapshot');q.add_argument('--candidates')
+            q.add_argument('--action',default='plan',choices=['init','plan','take','confirm','done','release','upload','settle','reopen'])
+            q.add_argument('--kind',choices=['栏目','抓取'],default='抓取')
+            q.add_argument('--key');q.add_argument('--run');q.add_argument('--file')
+            q.add_argument('--no-inflight', action='store_true')
         elif name=='team':
             q.add_argument('--workspace',type=Path,required=True);q.add_argument('--bind')
             q.add_argument('--space-id');q.add_argument('--folder-id');q.add_argument('--receipts')
         else:
             q.add_argument('--limit',type=int,default=8);q.add_argument('--record')
+    board_parser(sub)
     sub.add_parser('fields')
     a=par.parse_args()
     code=0
@@ -1046,16 +2310,21 @@ def main():
         elif a.cmd=='plan':info=plan(a)
         elif a.cmd=='replay':info=replay(a)
         elif a.cmd=='fork':info=fork_batch(a.folder,a.out)
+        elif a.cmd=='board':info=board_run(a)
+        elif a.cmd=='legacy':info={**legacy_review(a.folder),'关联疑点':legacy_links(a.folder)}
         elif a.cmd=='hash':info=[file_facts(a.folder,p) for p in a.relative]
         else:
             scope=read(a.folder/'plan.json');rows=read(a.folder/'results.json')
             check_baseline(a.folder,scope)
-            info=audit(scope,rows,a.folder)
-            if a.cmd=='team':info=team_run(a,scope,rows)
-            elif a.cmd=='next':info=next_batch(a.folder,scope,rows,info,a.record,a.limit)
+            if a.cmd=='collab':info=collab_run(a,scope,rows)
+            elif a.cmd=='pool':info=pool_channels(a.folder,scope,rows)
             else:
-                if a.export:export(a.export,scope,rows,info)
-                if a.strict and info['提示数']:code=3
+                info=audit(scope,rows,a.folder)
+                if a.cmd=='team':info=team_run(a,scope,rows)
+                elif a.cmd=='next':info=next_batch(a.folder,scope,rows,info,a.record,a.limit)
+                else:
+                    if a.export:export(a.export,scope,rows,info)
+                    if a.strict and info['提示数']:code=3
         print(json.dumps(info,ensure_ascii=False,indent=2))
         return code
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
