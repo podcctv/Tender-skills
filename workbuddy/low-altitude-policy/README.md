@@ -13,6 +13,12 @@
 
 ## 功能特性
 
+### 1.11.0 政策与资金穿透
+
+- 按国家、省、市、区县条款追到资金下达、财政预算和采购意向，再按标包核对招标、结果和合同。支持从结果反查。缺少明示依据时列出待查编号。
+- 预算调整保留历史版本。采购更正、终止、重招分轮处理，各阶段金额单列。可用离线页面浏览依据、查差异、导出九张分表。
+- 安装后运行 `python -I -B scripts/batch.py trace demo --out 虚构演练`，查看政策资金穿透.html。演练不会写入团队空间。正式使用见 [核证说明](src/low-altitude-policy/references/trace.md)。
+
 ### 1.10.0 全国排程、补查、导航反馈和旧目录体检
 
 - `territory split` 按代码、历史行政路径、检索组与时窗拆分。可对比两版计划或仅增排新时间段，区划变化先核边界。
@@ -64,25 +70,25 @@
 在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
 
 <!-- release:start -->
-[下载 1.10.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.10.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[下载 1.11.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.11.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
 
 ```text
-请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.10.0。
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.11.0。
 只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
 
 1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
-https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.10.0.py?ref=main
-确认响应是文件，path 为 dist/install-1.10.0.py，encoding 为 base64。
-严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.10.0.py。
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.11.0.py?ref=main
+确认响应是文件，path 为 dist/install-1.11.0.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.11.0.py。
 仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
-https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.10.0.py
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.11.0.py
 只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
 全程校验证书，不输出签名链接。
 
 2. 计算安装器文件的 SHA-256，必须等于
 bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
 校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
-python -I -B install-1.10.0.py update --sha256 5c566a7e2a39ce42578412e2cc94386d81654042dc4822a0dfc5a9e7e7e315eb
+python -I -B install-1.11.0.py update --sha256 4d8f371a51725b6b66441eff7603ecb6c8d9716bdd5fd7f7047b818426b2e598
 
 3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
 python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status
