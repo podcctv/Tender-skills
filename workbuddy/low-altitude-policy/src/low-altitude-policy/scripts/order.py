@@ -30,10 +30,14 @@ def _order_current(state,job):
 
 
 def _order_payload(job,mode,target,issue):
-    _board_check(job and job['状态'] in _order_open and mode in (*_order_modes,'批量归档'),'任务状态或指令不符')
+    _board_check(job and job['状态'] in _order_open and mode in (*_order_modes,'批量归档','连续采集'),'任务状态或指令不符')
     _board_check(isinstance(target,str) and isinstance(issue,str) and
                  (not issue or re.fullmatch('E[0-9a-f]{32}',issue)),'对象或异常号格式不符')
-    if mode=='批量归档':
+    if mode=='连续采集':
+        _board_check(job['状态']=='执行中' and job['地区']!='统筹' and not issue and
+                     re.fullmatch(r'C1-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}@[a-f0-9]{64}',target),
+                     '连续采集仅接受已核定范围、限额与清单号')
+    elif mode=='批量归档':
         _board_check(job['状态']=='执行中' and job['地区']!='统筹' and not issue and
                      re.fullmatch('V[0-9]{3}(,V[0-9]{3}){0,19}@[a-f0-9]{64}',target),
                      '批量指令仅接受固定清单与清单号')
@@ -77,7 +81,7 @@ def _order_ledger(rows,boss):
         elif kind=='指令':
             job=heads.get(task)
             prev=latest.get(task,{})
-            if row['结果']=='批量归档':
+            if row['结果'] in ('批量归档','连续采集'):
                 check(job and job['执行端']==boss,'批量指令限负责人本人任务')
             check(owner==boss and job and row['上一记录']==prev.get('记录号',''),
                   '指令须在初始化和所涉任务之后，且指令链不得分叉')

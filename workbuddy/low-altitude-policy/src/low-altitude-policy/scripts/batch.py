@@ -2298,7 +2298,7 @@ def _capture_error(a,error):
         if not work and getattr(a,'folder',None):
             work=next((p for p in a.folder.resolve().parents if (p/'政策归档目标.json').is_file()),None)
         if not work:return
-        stage={'solo':'归档','intake':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
+        stage={'cycle':'检索' if a.cmd=='cycle' and a.action in ('take','record','release') else '归档','solo':'归档','intake':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
                'auto':{'checkpoint':'断点','bind':'绑定','prepare':'回写','confirm':'回读','scheduled':'定时',
                        'reconcile':'定时','queue':'投递'}.get(a.action,'巡检') if a.cmd=='auto' else '巡检'}.get(a.cmd,'其他')
         reason=str(error) if type(error) is ValueError else type(error).__name__
@@ -4045,6 +4045,7 @@ def collab_run(a,plan,rows):
                 '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
                 '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
         detail['实物回读数']=len(files)
+        detail['其他未决数']=len(set(_unresolved_uploads(folder,root,team,snap['索引'],known,by_sha,diagnose=True))-{r['上传键'] for r in detail['上传恢复']})
         detail['网页转换核对']=_gap_web_advice(detail['上传恢复'],files,paths,by_sha)
         save_state(managed(folder)/'团队查重.json',detail)
         return detail
@@ -4144,6 +4145,7 @@ def collab_run(a,plan,rows):
             if remote or occupied or not a.no_inflight:
                 raise ValueError('须核实远端确实缺失且原传输已结束，禁止盲目重传')
             result=slot('reopen',token,proof)
+            if result['状态']=='已释放':_unresolved_released(folder,root,team,key,run,proof)
             extra={'复查凭据':proof}
         elif len(occupied)>1:
             raise ValueError('新旧目录均有实物，先核清冲突')
@@ -4151,6 +4153,8 @@ def collab_run(a,plan,rows):
             return {'状态':'复用','文件标识':[f['文件标识'] for f in remote],'允许上传':False}
         else:
             if occupied:raise ValueError('新旧目录存在同名异件，禁止覆盖或新传')
+            _unresolved_guard(folder,root,team,snap['索引'],known,by_sha,key,source,
+                              independent=not packed and not obj.get('附件号') and path.casefold().endswith('.pdf'))
             if packed and source not in known:
                 raw_pending=_upload_resume(folder,root,team,base,rows,by_sha,paths)
                 if any(x['上传键']==source for x in raw_pending):
@@ -4884,6 +4888,8 @@ def auto_write(a, binding, rows, delta):
                 # Keep the original proof format for existing in-flight writes and earlier clients.
                 con.execute('CREATE TABLE IF NOT EXISTS payload_checks(tab TEXT PRIMARY KEY, digest TEXT)')
                 con.execute('INSERT OR REPLACE INTO payload_checks VALUES(?,?)',(tab,_fp(result)))
+                if binding.get('角色')=='负责人' and not binding.get('多人协作') and getattr(a,'facts',None):
+                    _reconcile_save(con,root,tab,a,result)
     except sqlite3.Error as exc:
         raise ValueError('无法确认本机总表写入记录，请停止远端操作') from exc
     return result
@@ -5065,7 +5071,7 @@ def _auto_coordinator(a,binding,rows):
         row=parts[0]
         if a.action=='prepare':
             _dispatch_fresh(rows,row)
-            if row['类型']=='指令' and row['结果']=='批量归档':_intake_approve(binding,rows,row)
+            if row['类型']=='指令' and row['结果'] in ('批量归档','连续采集'):_intake_approve(binding,rows,row)
             if row['类型']=='迁移':
                 _board_check(a.table_id in (None,binding['表标识']),'表标识与绑定不符')
                 a.table_id=binding['表标识']
@@ -5387,9 +5393,12 @@ def _auto_work(a,binding,rows,state,root,con):
                     remaining=sum(t.get('地区',job['地区'])==job['地区'] for t in queue['可执行'])
                 except (ValueError,TypeError,OSError,KeyError,AttributeError):break
                 active_order=_order_current(state,job)
-                if active_order and active_order['结果']=='批量归档':
+                if active_order and active_order['结果'] in ('批量归档','连续采集'):
                     flags=_solo_limit(binding,state,job,folder,active_order)
                     remaining=len(flags['待逐件核对'])
+                    if active_order['结果']=='连续采集':
+                        tick=_cycle_window(con,binding,job,folder,active_order,a.run,flags,state)
+                        remaining=int(tick['有本轮动作'])
                 if remaining and a.pause_reason in (None,'','窗口不足') and not clock['窗口不足']:
                     return {'状态':'仍有可执行项，先续查或说明暂停原因','运行号':a.run,
                             '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False,'窗口核对':clock}
@@ -5445,6 +5454,8 @@ def _auto_work(a,binding,rows,state,root,con):
     primary=owned[0] if owned else next(iter(view['可领取']),None)
     order=_order_current(state,primary)
     if order:summary['当前指令']=order
+    if order and order['结果']=='连续采集' and a.action=='queue':
+        _board_check(a.event=='index','连续采集仅可回填已核原件，续期由巡检按需处理')
     if order and order['结果']=='暂停采集' and (a.action in ('tick','resume','checkpoint') or
              a.action=='queue' and a.event!='index'):
         return {**summary,'状态':'负责人已暂停本任务，保留旧票及待办，先核实回执','任务':primary}
@@ -5504,7 +5515,12 @@ def _auto_work(a,binding,rows,state,root,con):
                 if summary.get('批次目录') and summary.get('快照号'):
                     limits=_solo_limit(binding,state,job,Path(summary['批次目录']),order)
                     summary.update(limits)
-                    if a.action=='tick' and limits.get('批量归档') and not limits['待逐件核对']:
+                    if limits.get('连续采集'):
+                        progress=_cycle_window(con,binding,job,Path(summary['批次目录']),order,run,limits,state,begin=True)
+                        summary['本轮调度']=progress
+                        if not progress['有本轮动作']:
+                            return {**summary,'状态':progress['状态'],'任务':job}
+                    elif a.action=='tick' and limits.get('批量归档') and not limits['待逐件核对']:
                         return {**summary,'状态':'本清单无待办，核对批量报告，禁止扩采','任务':job}
                     if a.action=='tick' and limits.get('限定政策键'):
                         prior=state['索引头'].get(limits['限定政策键'])
@@ -5514,7 +5530,7 @@ def _auto_work(a,binding,rows,state,root,con):
                         return {**summary,'状态':limits['阻塞'],'任务':job}
             except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
                 return {**summary,'状态':'断点异常，保留原件并暂停本任务','原因':str(exc)}
-        if order and order['结果']=='批量归档' and not summary.get('批量归档'):
+        if order and order['结果'] in ('批量归档','连续采集') and not summary.get('批量归档'):
             return {**summary,'状态':'原批次或清单待核，禁止开始','任务':job}
         if _board_deadline(job['期限'])<=now:
             return emit(_board_recovery(job,binding['节点'],now),'等待恢复确认')
@@ -5548,7 +5564,7 @@ def _auto_work(a,binding,rows,state,root,con):
     if job['地区']!='统筹' and a.event!='renew':
         checkpoint=_checkpoint(con,binding,rows,job)
         _board_check(checkpoint['断点状态']!='待核旧批次','须先核验并绑定历史进度')
-        if order and order['结果']=='批量归档':
+        if order and order['结果'] in ('批量归档','连续采集'):
             _board_check(checkpoint.get('批次目录') and checkpoint.get('快照号'),'没有有效断点')
             _intake_live(con,binding,job,order,a.run)
         if '批次目录' in checkpoint and checkpoint.get('快照号'):
@@ -6319,6 +6335,8 @@ def main():
     _order_parser(sub)
     _solo_parser(sub)
     _intake_parser(sub)
+    _cycle_parser(sub)
+    _reconcile_parser(sub)
     ui=sub.add_parser('offline-ui',help='使用已验证的内置 Chromium 离线核验本机报告')
     for arg in ('html','node','core','chromium'):
         ui.add_argument('--'+arg,type=Path,required=arg=='html')
@@ -6358,6 +6376,8 @@ def main():
         elif a.cmd=='order':info=_order_run(a)
         elif a.cmd=='solo':info=_solo_run(a)
         elif a.cmd=='intake':info=_intake_run(a)
+        elif a.cmd=='cycle':info=_cycle_run(a)
+        elif a.cmd=='reconcile':info=_reconcile_run(a)
         elif a.cmd=='offline-ui':
             info=_offline_ui(a)
             if info['状态']!='通过':code=3
@@ -6388,18 +6408,19 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd=='intake' and a.action=='next':_capture_error(a,e)
-        elif a.cmd not in ('intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
+        if a.cmd in ('cycle','intake') and a.action in ('next','take','record','release'):_capture_error(a,e)
+        elif a.cmd not in ('cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake','_intake_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
     # The two modules share the same globals in the release artifact.
-    _solo_run.__globals__.update({k:v for k,v in globals().items() if k.startswith('_intake_')})
+    for entry in (_solo_run,_intake_run):
+        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_'))})
 _local_coordination()
 # bundle:coordination:end
 

@@ -65,12 +65,13 @@ def _solo_limit(binding,state,job,folder,command):
     mode=command['结果'] if command else ''
     target=json.loads(command['数据'])['对象'] if command else ''
     result={}
-    if mode=='批量归档':
+    if mode in ('批量归档','连续采集'):
+        if mode=='连续采集':result['连续采集']=True
         result.update(_intake_limits(binding,state,job,folder,command,gaps))
     if gaps:
         result.update(历史缺证=[{k:d[k] for k in ('编号','记录号','代码')} for d in gaps],
                       历史缺证数=len(gaps),允许提交=False,仅限指定操作=True)
-        if binding['多人协作'] or binding['角色']!='负责人' or mode not in ('优先归档','指定补查','批量归档'):
+        if binding['多人协作'] or binding['角色']!='负责人' or mode not in ('优先归档','指定补查','批量归档','连续采集'):
             return {**result,'阻塞':'历史缺证，先保全原件，由负责人明确单件指令'}
     if mode=='指定补查':
         scope=read(_guard_path(folder/'plan.json'))
@@ -110,6 +111,7 @@ def _solo_next(state,result):
     if result.get('异常待投递'):return step('回读或投递原异常包')
     if not result.get('允许开工'):return step('按状态处理，禁止新采集')
     if not result.get('批次目录'):return step('核对本轮范围与原批次')
+    if result.get('连续采集'):return step('执行 cycle next，逐件回读后再取下一步')
     if result.get('批量归档'):return step('按固定清单执行 intake next 并逐件复验')
     if result.get('先查编号'):return step('指定补查',result['先查编号'])
     if result.get('先归档编号'):return step('核对指定主件',result['先归档编号'])
@@ -208,20 +210,21 @@ def _solo_run(a):
     if a.step in ('plan','verify'):
         result=inspect()
         row=confirmed(result)
+        pending=len({d['上传键'] for d in result['上传恢复']})+result['其他未决数']
         base.update(查重结论=result['判断'][0]['处置'],实物回读数=result['实物回读数'],索引数=result['团队当前索引数'],
-                    未入索引数=len(result['未入索引']),待恢复数=len(result['上传恢复']))
+                    未入索引数=len(result['未入索引']),待恢复数=pending)
         if a.step=='verify':
             check(row and json.loads(row['数据'])['文件']['文件标识']==hits[0]['文件标识']
-                  and not result['未入索引'] and not result['上传恢复'],'原件登记或目录对账未闭合，禁止重传')
+                  and not result['未入索引'] and not pending,'原件登记或目录对账未闭合，禁止重传')
             if batch:
                 root,_=_collab_home(readonly=True)
                 check(_issue_owner_proof(root,binding,rows,rows.index(row)),'尚未确认本机写入的整表前缀与原件行')
                 _intake_marker(folder,order,pin,row,confirm=True)
             return dict(base,状态='指定主件已在册且独立回读一致',记录号=row['记录号'],可计本轮新增=False)
         if row:return dict(base,状态='已有同版索引，先复用并核对实物')
-        if result['未入索引'] or result['上传恢复']:
+        if result['未入索引'] or pending:
             retry=[x for x in result['上传恢复'] if x['上传键']==key and x['状态'] in ('可核销','已核待登记')]
-            return dict(base,状态='先对账，禁止重传',原运行号=retry[0]['原运行号'] if len(retry)==1 else None)
+            return dict(base,状态='先对账，禁止重传',原运行号=retry[0]['原运行号'] if len(retry)==pending==1 else None)
         if not _solo_ready(binding,folder,obj,pk,result['判断'][0]):
             return dict(base,状态='非缺失主件，保留原处置并转核验')
         saved=dict(政策键=pk,摘要值=key,处置=base['查重结论'],任务头=a.head,任务号=a.task,本机轮=a.run,
@@ -242,6 +245,7 @@ def _solo_run(a):
         result=collab('upload',a.ticket)
         return {**base,**result,'说明':'仅允许上传为真时由客户端发送本件一次，按票回读，禁止重传'}
     check(a.step=='settle','未知单件动作')
+    _unresolved_note(folder,binding,job,key,a.ticket)
     result=collab('settle',a.ticket)
     check(result.get('状态')=='已核' and result['回执']['文件标识']==hits[0]['文件标识'],'未核销，仅可按原票查证')
     draft={**result['索引草稿'],**result['回执']}
@@ -271,7 +275,9 @@ def _solo_guard(con,binding,job,rows,checkpoint,a):
     """Re-check even when a prior tool result claimed the run was ready."""
     state=_board_state(rows,binding['表标识'])
     active=_order_current(state,job)
-    if active and active['结果']=='批量归档':
+    if active and active['结果'] in ('批量归档','连续采集'):
+        if active['结果']=='连续采集' and (getattr(a,'cyclesearch',False) or a.action in ('take','confirm','release')):
+            return _cyclesearch_guard(con,binding,job,active,checkpoint,a)
         if a.action=='plan' and not getattr(a,'solo',False):return
         _board_check(getattr(a,'solo',False) and a.action in ('plan','upload','settle'),
                      '批量指令仅接受依序核准的单件操作')

@@ -67,6 +67,12 @@ def _intake_list(folder,binding,job,command):
     check(re.fullmatch('[a-f0-9]{64}',seal),'清单号不正确')
     path=_evidencecare_path(folder/'logs'/('intake-'+seal+'.json'))
     manifest=read(path)
+    if command['结果']=='连续采集':
+        check(_fp(manifest)==seal and manifest['归属']==_intake_binding(binding,job)
+              and manifest['范围号']==_evidencecare_scope(folder)
+              and manifest['任务头']==json.loads(command['数据'])['任务头'],'连续采集清单与原批准不符')
+        _cycle_validate(manifest,ids)
+        return manifest
     check(_fp(manifest)==seal and manifest['格式']=='archive-1' and
           manifest['归属']==_intake_binding(binding,job) and manifest['范围号']==_evidencecare_scope(folder)
           and manifest['任务头']==json.loads(command['数据'])['任务头']
@@ -134,7 +140,7 @@ def _intake_limits(binding,state,job,folder,command,gaps):
         cur=scan.get(vid)
         held=_intake_hold(command,pin)
         if held or not _intake_match(pin,cur):
-            sent=row or _guard_path(folder/'续查'/('上传断点-'+pin['摘要值']+'.json')).exists()
+            sent=row or _unresolved_locator(folder,pin['摘要值'],binding)
             if sent:
                 isolated.append(dict(版本号=vid,代码='PDF_SENT_CHANGED',原因='发送后材料或许可变化，暂停后续发送并核实原票'))
             else:
@@ -152,6 +158,96 @@ def _intake_feedback(result,job):
                    下一步='核对主件与许可，修复后由负责人另行指定，禁止覆盖历史')
 
 
+def _unresolved_released(folder,root,team,key,run,proof=None):
+    """Remember an explicit, verified reopen. Never infer release from an absent lease."""
+    path=_guard_path(folder/'续查'/('上传断点-'+key+'.json'))
+    ticket=_guard_path(root/('ticket-'+_fp([team,'上传',key,run])+'.json'))
+    if not path.is_file() or not ticket.is_file():return False
+    note=read(path)
+    if (note.get('团队摘要'),note.get('摘要值'),note.get('运行号'))!=(team,key,run):return False
+    # A later grant can re-use the same locator. Its new private ticket invalidates this proof.
+    name='released-upload-'+_fp([team,key,run,_fp(read(ticket))])+'.json'
+    if proof is not None:
+        _solo_file(root,name,dict(格式='upload-release-1',断点摘要=_fp(note),目录摘要=proof))
+    saved=_guard_path(root/name)
+    if not saved.is_file():return False
+    memo=read(saved)
+    return (memo.get('格式')=='upload-release-1' and memo.get('断点摘要')==_fp(note)
+            and bool(re.fullmatch('[0-9a-f]{64}',memo.get('目录摘要',''))))
+
+
+def _unresolved_locator(folder,key,binding=None):
+    """An explicitly released ticket does not count as a send in a newly approved cycle."""
+    path=_guard_path(folder/'续查'/('上传断点-'+key+'.json'))
+    if path.exists():
+        note=read(path)
+        root,_=_collab_home(readonly=True)
+        return not _unresolved_released(folder,root,note['团队摘要'],key,note['运行号'])
+    # A lost workspace note cannot downgrade a transfer into a pre-send isolation.
+    if binding:
+        root,_=_collab_home(readonly=True)
+        team=_fp([binding['空间标识'],binding['根目录标识']])
+        if _guard_path(root/'leases.sqlite3').exists():
+            query="SELECT 1 FROM leases WHERE team=? AND kind='上传' AND item=? AND phase IN ('sending','done')"
+            return bool(_checkup_db(root,'leases.sqlite3',lambda db:db.execute(query,(team,key)).fetchone()))
+    return False
+
+
+def _unresolved_uploads(folder,root,team,records,known,by_sha,*,diagnose=False):
+    """Use all local transfer leases for this team, not just today's authorized candidates."""
+    indexed={r['文件标识'] for r in records}
+    # Include tickets for a source which has subsequently disappeared or lost its permission.
+    settled={d[k] for d in records for k in ('摘要值','封装摘要') if d.get(k)}
+    outstanding={}
+    if _guard_path(root/'leases.sqlite3').exists():
+        query="SELECT item,phase FROM leases WHERE team=? AND kind='上传' AND phase IN ('sending','done')"
+        for sha,phase in _checkup_db(root,'leases.sqlite3',lambda db:db.execute(query,(team,)).fetchall()):
+            if phase=='done' and sha in settled:continue
+            if sha in settled and (sha in known or any(i.get('封装摘要') and i['文件标识'] in indexed for i in by_sha.get(sha,[]))):continue
+            outstanding[sha]=phase
+    try:staging=_evidencecare_path(folder/'续查','dir')
+    except FileNotFoundError:
+        # A newly imported batch may have no local checkpoints, but team leases still apply.
+        _evidencecare_path(folder,'dir')
+        return outstanding
+    for note_path in staging.glob('上传断点-*.json'):
+        try:
+            note=read(_guard_path(note_path))
+            if note['团队摘要']!=team:continue
+            sha=note['摘要值']
+            _board_check(note_path.name=='上传断点-'+sha+'.json' and (sha in outstanding or sha in settled
+                         or _unresolved_released(folder,root,team,sha,note['运行号'])),
+                         '本机有未核对的发送断点，保留原票并暂停整批')
+        except (ValueError,OSError,KeyError,TypeError,AttributeError):
+            if not diagnose:raise
+            # A read-only plan may report an orphan, but a failed proof must never imply zero.
+            outstanding['orphan-'+_fp(note_path.name)]='凭证待核'
+    return outstanding
+
+
+def _unresolved_guard(folder,root,team,records,known,by_sha,key,source,*,independent=False):
+    """Block a second upload even after a change of order, permission or visible material."""
+    for sha,phase in _unresolved_uploads(folder,root,team,records,known,by_sha).items():
+        if sha==key:continue  # The same lease can only answer pending/done, never grant twice.
+        # An independently identified and isolated legacy conversion has a known outcome.
+        # Its own replacement ZIP remains eligible. A role change also pins the exact PDF.
+        if phase=='sending' and sha in known:
+            role=known[sha].get('角色映射',{})
+            if source==sha and key!=source:continue
+            if independent and key==source and (not role or key==role.get('正文摘要')):continue
+        raise ValueError('另有未决上传，先按原票核对实物及索引，禁止新增发送')
+
+
+def _unresolved_note(folder,binding,job,key,run):
+    """A filename or a remembered transfer ID alone is not an authoritative local locator."""
+    team=_fp([binding['空间标识'],binding['根目录标识']])
+    base=dict(格式='policy-1.2',范围号=_evidencecare_scope(folder),节点=binding['节点'],
+              任务号=job['任务号'],目标=binding['目标'])
+    _evidencecare_path(folder/'续查','dir')
+    path,expected=_upload_note(folder,base,team,key,run)
+    _board_check(path.is_file() and read(path)==expected,'原上传断点缺失或与本件原票不符，暂停核销')
+
+
 def _intake_remote(folder,a,binding,state,job,rows):
     """Require the same full team snapshot used for a solo operation. Never trust an imported index."""
     snap_rel=a.snapshot.as_posix()
@@ -167,22 +263,7 @@ def _intake_remote(folder,a,binding,state,job,rows):
     team=_fp([binding['空间标识'],binding['根目录标识']])
     known=_known_webs(root,team,files,state['索引'])
     unknown=set(unknown)-{r['文件标识'] for r in known.values()}
-    indexed={r['文件标识'] for r in state['索引']}
-    # Include tickets for a source which has subsequently disappeared or lost its permission.
-    settled={d[k] for d in state['索引'] for k in ('摘要值','封装摘要') if d.get(k)}
-    outstanding={}
-    if _guard_path(root/'leases.sqlite3').exists():
-        query="SELECT item,phase FROM leases WHERE team=? AND kind='上传' AND phase IN ('sending','done')"
-        for sha,phase in _checkup_db(root,'leases.sqlite3',lambda db:db.execute(query,(team,)).fetchall()):
-            if phase=='done' and sha in settled:continue
-            if sha in settled and (sha in known or any(i.get('封装摘要') and i['文件标识'] in indexed for i in by_sha.get(sha,[]))):continue
-            outstanding[sha]=phase
-    for note_path in _evidencecare_path(folder/'续查','dir').glob('上传断点-*.json'):
-        note=read(_guard_path(note_path))
-        if note['团队摘要']!=team:continue
-        sha=note['摘要值']
-        check(note_path.name=='上传断点-'+sha+'.json' and (sha in outstanding or sha in settled),
-              '本机有未核对的发送断点，保留原票并暂停整批')
+    outstanding=_unresolved_uploads(folder,root,team,state['索引'],known,by_sha)
     return dict(实物=files,按摘要=by_sha,路径=paths,索引=index,未登记=unknown,未决=outstanding,目录摘要=proof)
 
 
@@ -307,8 +388,11 @@ def _intake_gate(a,folder,binding,job,order,rows,state):
     reserve=a.step=='authorize'
     _intake_context(a,binding,job,order,rows,folder,reserve=reserve)
     remote=_intake_remote(folder,a,binding,state,job,rows)
-    scan=_selection_scan(folder,job,_solo_attempts(folder),only=json.loads(order['数据'])['对象'].split('@')[0].split(','))
+    signed=_intake_list(folder,binding,job,order)
+    scan=_selection_scan(folder,job,_solo_attempts(folder),only=[p['版本号'] for p in signed['清单']])
     view=_intake_next(folder,binding,job,order,state,remote,scan,remember=True)
+    if order['结果']=='连续采集':
+        _cycle_gate(folder,binding,job,order,state,a,view,signed)
     check(view['下一件']==a.version,'非当前获准件或存在未决传输，先用 intake next 对账')
     if a.step!='plan':
         check(view['状态']=={'verify':'待复验','settle':'核对原票','authorize':'待归档'}[a.step],
@@ -324,6 +408,7 @@ def _intake_approve(binding,rows,row):
     root,_=_collab_home(readonly=True)
     folder=_checkup_db(root,'automation.sqlite3',lambda con:_intake_folder(con,binding,job))
     manifest=_intake_list(folder,binding,job,row)
+    if row['结果']=='连续采集':_cycle_approve(folder,binding,job,state,manifest,row)
     scan={item['版本号']:item for item in _selection_scan(folder,job,_solo_attempts(folder))}
     _board_check(all(_intake_match(p,scan.get(p['版本号'])) for p in manifest['清单']),
                  '清单材料变化，请在批准前重新预览')
@@ -390,6 +475,7 @@ def _intake_run(a):
     owner=_intake_binding(binding,job)
     check(job['记录号']==a.head and _ops_job(state,binding)==job,'请核对本人的唯一执行中任务与最新任务头')
     command=_order_current(state,job)
+    check(not command or command['结果']!='连续采集','已有连续指令，请使用 cycle 核对本轮')
     active=command and command['结果']=='批量归档'
     if a.action in ('next','report'):check(active,'未见本轮批量归档指令')
     check(not _solo_paused(state,job),'任务暂停，不能批量归档')
@@ -409,6 +495,9 @@ def _intake_run(a):
             if a.plan and view['下一件']:
                 current=argparse.Namespace(**vars(a),version=view['下一件'],step='plan')
                 view['单件计划']=_solo_run(current)
+                if view['状态']=='核对原票' and not view['单件计划'].get('原运行号'):
+                    view.update(状态='暂停对账',下一件='',阻塞原因=['原票缺失或与上传断点不符，禁止核销或重传'])
+                    del view['单件计划']
         return {**base,**view}
     requested=a.version
     check(1<=a.limit<=20 and len(set(requested))==len(requested)<=a.limit and
@@ -467,8 +556,8 @@ def _intake_before_append(binding,rows,row):
     root,_=_collab_home(readonly=True)
     doc=json.loads(row['数据'])['文件']
     locator=_guard_path(root/('intake-index-'+_fp([_auto_scope(binding),job['记录号'],doc])+'.json'))
-    if not locator.exists() and (not command or command['结果']!='批量归档'):return
-    _board_check(command and command['结果']=='批量归档','指令发生变化，保留原票等待负责人核对')
+    if not locator.exists() and (not command or command['结果'] not in ('批量归档','连续采集')):return
+    _board_check(command and command['结果'] in ('批量归档','连续采集'),'指令发生变化，保留原票等待负责人核对')
     record=read(locator)
     _intake_receipt(binding,job,command,record['原运行号'],doc)
     folder=_checkup_db(root,'automation.sqlite3',lambda con:_intake_folder(con,binding,job))

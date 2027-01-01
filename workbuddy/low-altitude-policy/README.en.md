@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.19.0
+
+The owner can approve bounded runs on one device. WorkBuddy alternates approved PDF uploads and scoped searches, honors retry deadlines, and reserves time for receipts. Lost acknowledgements can be reconciled against the original permit and a fresh, independent read of the board. New documents require review. The existing schedule and its paused state are preserved.
+
 ## Release 1.18.0
 
 The owner can approve a fixed list of independent PDF documents on one device. WorkBuddy checks the shared inventory, isolates local eligibility failures and verifies each upload by downloading its bytes and confirming its index row before proceeding. An uncertain transfer stops the queue for reconciliation. Upgrade every reader of the board before issuing the first batch instruction. Run `python -IB scripts/batch.py intake selftest` to check the offline candidate filter.
