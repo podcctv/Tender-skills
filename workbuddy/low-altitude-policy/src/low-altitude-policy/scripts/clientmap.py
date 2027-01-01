@@ -333,7 +333,16 @@ def _clientmap_convert(a,tmp):
                 data,result['历史']=_clientmap_history(inputs['history'][0],plan['任务标识列表'],now)
                 write(h,data)
                 result['历史核对']=_checkup_history(h,plan)
-        if a.history and not checks['已核实']:result['历史核对']='计划不匹配，未生成 H'
+        if not checks['已核实']:
+            paused=_depot_paused(data,ident,a.cadence,checks)
+            if paused:
+                result.update(计划暂停=True,提示='原计划已暂停，历史记录只供核对，不恢复、不重建、不据此开工')
+                if a.history:
+                    h=tmp/'H.json'
+                    history,result['历史']=_clientmap_history(inputs['history'][0],paused['任务标识列表'],now)
+                    write(h,history)
+                    result['历史核对']=_checkup_history(h,paused)
+            elif a.history:result['历史核对']='计划不匹配，未生成 H'
     for k,(_,digest) in inputs.items():
         _board_check(_clientmap_read(getattr(a,k))[1]==digest,'原始导出在适配过程中发生变化')
     _board_check(hashlib.sha256(sheet.read_bytes()).hexdigest()==sha,'总表快照在适配过程中发生变化')

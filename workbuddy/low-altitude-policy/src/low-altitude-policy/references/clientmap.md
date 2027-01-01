@@ -24,4 +24,4 @@ python -IB scripts/batch.py clientmap convert --workspace W --sheet S --facts F0
 python -IB scripts/batch.py checkup --workspace W --sheet S --facts D/F.json --schedule D/J.json --history D/H.json --cadence hourly
 ```
 
-将代号替换为实际路径，按实测计划选 hourly、native 或 staggered。可省略历史，或同时省略计划与历史，两条命令对应省略参数。每次使用新 D。先看适配核对.json 的生成文件与核对结论。计划不匹配时只产出 F/J 和差异摘要，不生成 H，保留原文待核。退出码 0 仅表示转换完成。适配不提供写入许可。遇并发或导出变化，停用本次输出，待自然收尾后重新取数。
+将代号替换为实际路径，按实测计划选 hourly、native 或 staggered。可省略历史，或同时省略计划与历史，两条命令对应省略参数。每次使用新 D。先看适配核对.json 的生成文件与核对结论。计划不匹配时通常只产出 F/J 和差异摘要。自 1.16.0 起，唯一单项计划只有启用状态不同且确为暂停时，允许保留同一计划核实过的历史 H。仍标记暂停，不重建或恢复。退出码 0 仅表示转换完成。适配不提供写入许可。遇并发或导出变化，停用本次输出，待自然收尾后重新取数。

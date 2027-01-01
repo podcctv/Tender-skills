@@ -1,6 +1,6 @@
 # 1.15: only fetch reads the network. Review and patrol use verified local bytes.
 _collect_schema='policy-collection-1'
-_collect_kinds=('导航','采购','公告列表','原件')
+_collect_kinds=('导航','采购','公告列表','原件','政府采购')
 
 
 def _collect_parser(sub):
@@ -33,6 +33,10 @@ def _collect_url(item,sim=False):
     kind,url,code,group=(item[k] for k in ('kind','url','code','group'))
     check=_board_check
     check(kind in _collect_kinds and group in _guide_terms() and isinstance(url,str) and len(url)<=448,'地址、组别或类型不合规')
+    if kind=='政府采购':
+        check(group=='Q-E06' and _govproc_url(url,sim) and (sim or code.startswith(_govproc_hosts[urlsplit(url).netloc][1])),
+              '仅支持在册对应地区的公开采购公告，须 Q-E06')
+        return url
     if kind in ('采购','公告列表'):
         site=r'example\.org' if sim else r'(?:www\.)?sxcfjt\.net'
         tail=r'detail\.html\?id=[1-9][0-9]{0,9}' if kind=='采购' else r'index\.html'
@@ -148,7 +152,7 @@ def _collect_listing(raw):
 
 
 def _collect_analyze(rows,previous,sim,bounds):
-    details={};listing=set();problems=[];log=[]
+    details={};listing=set();problems=[];log=[];gov={}
     for x in rows:
         k=x['id'];kind=x['kind']
         record={key:v for key,v in x.items() if key not in ('content','day')}
@@ -166,6 +170,14 @@ def _collect_analyze(rows,previous,sim,bounds):
             record['处置']='只核对回读字节，另核正文和效力'
             continue
         try:
+            if kind=='政府采购':
+                event=_govproc_read(x['content'],x['url'],x['code'],sim)
+                _board_check(event['id']==k and event['date']<=x['day'] and
+                    (not bounds or bounds[0]<=event['date']<=bounds[1]),'公告时点或范围待核')
+                _pulse_private(event)
+                gov[k]=event
+                record['处置']='政府采购已解析'
+                continue
             if kind=='公告列表':
                 hits=_collect_listing(x['content'])
                 _board_check(hits,'列表未读出详情')
@@ -186,7 +198,7 @@ def _collect_analyze(rows,previous,sim,bounds):
     compare=dict(已见详情数=len(listing),历史目标数=len(known),未在当前列表出现=hidden,有可读列表=bool(listing),
                  建议='按项目全称、主体、编号和原始地址交叉追查' if hidden else '核栏目、时间边界和附件',
                  末页确认=False,允许据此结案=False)
-    return track,log,problems,compare,touched
+    return track,log,problems,compare,touched,gov
 
 
 def _collect_manifest(root):
@@ -257,7 +269,7 @@ def _collect_refresh(store,source,bounds=None,origin='手工复盘',journal=None
             rows.sort(key=lambda x:(x['time'],x['id'],x['group'],x['sha256']))
             identity=[{k:v for k,v in r.items() if k!='content'} for r in rows]
             _board_check(len({_fp(i) for i in identity})==len(identity),'输入含重复观察，先按原记录去重')
-            docs=[x['id'] for x in rows if x['kind'] in ('采购','公告列表')]
+            docs=[x['id'] for x in rows if x['kind'] in ('采购','公告列表','政府采购')]
             _board_check(len(set(docs))==len(docs),'同一原址仅传一份最新响应，旧版另存')
             return scope,rows,_fp([scope,identity,bounds,origin,journal])
         scope,rows,source_key=load()
@@ -275,7 +287,10 @@ def _collect_refresh(store,source,bounds=None,origin='手工复盘',journal=None
             f=dest/'学习'/'反馈.csv'
             if f.exists():feedback.append(f)
         stamps=_collect_stamps(rows,last)
-        track,logs,problems,compare,touched=_collect_analyze(rows,prev,sim,bounds)
+        track,logs,problems,compare,touched,gov=_collect_analyze(rows,prev,sim,bounds)
+        prior_gov=read(_guard_path(dest/'政府采购.json')) if old and '政府采购.json' in meta['文件'] else None
+        observed={x['id'] for x in rows if x['kind']=='政府采购'}
+        proc=_radar_combine(gov,prior_gov,bool(observed),track,scope,observed-set(gov))
         with tempfile.TemporaryDirectory(prefix='.collect-',dir=store) as tmp:
             root=Path(tmp)/'snapshot';root.mkdir(mode=0o700)
             learning=_feedback_process(rows,feedback,root/'学习',scope['区划年份'],day,simulate=sim)
@@ -285,6 +300,9 @@ def _collect_refresh(store,source,bounds=None,origin='手工复盘',journal=None
                  本轮配对=len(track['本轮配对']) if touched else None,列表核对=compare,
                  新增建议=len(track['新建议']) if touched else 0,待跟踪=len(track['复核建议']),
                  允许自动维护=False,允许自动派单=False,允许自动归档=False,允许据此结案=False)
+            summary.update(政府采购本期解析数=len(gov),政府采购未解析数=len(proc['未解析']),政府采购项目数=len(proc['项目']),
+                           政府采购待核项目数=sum(x['status']=='待核' for x in proc['项目']))
+            write(root/'政府采购.json',proc)
             write(root/'观测时序.json',stamps)
             signals=read(root/'学习'/'逐项处理.json')
             invalid=[row for row in logs if row['kind']=='导航']
@@ -357,6 +375,19 @@ def _collect_patrol(action,root,binding,job,result):
             问题指纹={k:_fp(v) for k,v in summary['异常定位'].items()},待跟踪=len(advice),优先复查=advice[:5],当前列表未见=len(summary['列表核对']['未在当前列表出现']),
             待核原件数=len(summary['原件待核']),入口待核数=summary['学习']['仅保留线索'],
             允许据此结案=False,允许自动派单=False,允许自动维护=False,允许自动归档=False)
+        try:
+            if '政府采购.json' in current[1]['文件']:
+                proc=read(_guard_path(dest/'政府采购.json'))
+            else:
+                proc=_radar_combine({},None,False,track,current[1]['范围'])
+            if proc.get('未解析'):
+                result['预警提醒']='存在未解析政府采购页，保留原件并核对更正、终止和适用范围'
+            if proc['预警输入']:
+                _board_check(_pulse_head(store)==head,'采集库已变化')
+                result['主动预警']=_radar_generate(root/'radar'/slot[:24],proc['预警输入'],_board_time().date().isoformat(),
+                                            False,slot,head,current[1]['期数'])
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):
+            result['预警提醒']='预警快照待核，保留上期，禁止以空预警推定没有商机'
         feedback=dest/'学习'/'反馈.csv'
         if feedback.exists():return feedback
     except (ValueError,TypeError,KeyError,IndexError,AttributeError,OSError,RecursionError,OverflowError,csv.Error):
@@ -496,3 +527,25 @@ def _collect_check_attempt(folder,plan,entry,proof):
                        origin_verified=entry.get('源站已核',False)))
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,IndexError):
         raise ValueError('采集尝试与范围、时间、HTTP、路径、字节或摘要不符，未登记') from None
+
+def _collect_radar(a):
+    store=_collect_path(a.store)
+    out=_collect_path(a.out)
+    _board_check(store.is_dir() and not out.is_relative_to(store) and not store.is_relative_to(out),
+                 '请使用独立于采集库的本机预警目录')
+    head=_pulse_head(store)
+    _board_check(head,'没有完整采集快照')
+    current,depth=_collect_open(store,head,True)
+    dest,meta=current
+    _board_check(meta['期数']==depth and _renewal_day(a.as_of) and a.as_of>=meta['日期'],'预警日期不应早于快照日期')
+    if '政府采购.json' in meta['文件']:
+        proc=read(_guard_path(dest/'政府采购.json'))
+    else:
+        track=read(_guard_path(dest/'采购增量.json'))
+        _tracking_prior(track)
+        proc=_radar_combine({},None,False,track,meta['范围'])
+    _board_check(_pulse_head(store)==head,'采集快照变化，先重新核对')
+    scope=_fp([str(store),meta['归属'],meta['范围'],meta['窗口']])
+    result=_radar_generate(out,proc['预警输入'],a.as_of,meta['范围']['虚构示例'],scope,head,depth)
+    result['政府采购未解析数']=len(proc['未解析'])
+    return result

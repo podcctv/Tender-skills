@@ -2366,7 +2366,7 @@ def _guide_run(a):
     check(a.action=='plan' or not getattr(a,'feedback',None),'反馈排序仅用于 plan')
     if a.action=='plan':
         info=_guide_plan(state,a.area,a.group or ['通用','X1','X2'])
-        if getattr(a,'feedback',None):info=_learn_apply(info,state,a.feedback)
+        if getattr(a,'feedback',None):info=_depot_routes(info,state,a.feedback)
         if a.out:write(a.out,info)
         return info
     if a.action in ('export','suggest'):
@@ -4000,6 +4000,7 @@ def collab_run(a,plan,rows):
                 '上传恢复':_upload_resume(folder,root,team,base,rows,by_sha,paths,missing),
                 '团队当前索引数':len(index),'判断':[x[1] for x in choices.values()],'申请':requests,
                 '说明':'依据输入快照判断，未联网。计划不是操作许可。待核项不得自动重抓。'}
+        detail['实物回读数']=len(files)
         detail['网页转换核对']=_gap_web_advice(detail['上传恢复'],files,paths,by_sha)
         save_state(managed(folder)/'团队查重.json',detail)
         return detail
@@ -5537,7 +5538,7 @@ def auto_run(a):
                             automatic=_collect_patrol(a.action,root,binding,job,result)
                             if automatic:inputs.append(automatic)
                         if inputs:
-                            result['检索导航']=_learn_apply(result['检索导航'],state,inputs)
+                            result['检索导航']=_depot_routes(result['检索导航'],state,inputs)
                             if result.get('采集复盘'):result['采集复盘']['反馈已加载']=bool(automatic)
                     except (ValueError,TypeError,AttributeError,KeyError,OSError,RecursionError):
                         result['导航提醒']='未生成检索路线，按原计划逐项核查并记录异常'
@@ -5550,6 +5551,15 @@ def auto_run(a):
                         result['归档提醒']='先刷新 collab plan 后逐件核对原上传回执和派生网页，核清前保留旧票，禁止移动或重传'
                 except (OSError,KeyError,ValueError,TypeError,AttributeError):
                     result['归档提醒']='查重历史异常，重读实物前禁止上传'
+            if result.get('批次目录') and result.get('快照号') and a.action in ('tick','resume','checkpoint'):
+                try:
+                    where=Path(result['批次目录'])
+                    task=result.get('任务') or state['现状'].get(a.task,{})
+                    if task.get('执行端')==binding['成员名'] and task['状态']=='执行中':
+                        result['资料入库']=_depot_local(where,read(_guard_path(where/'plan.json')),
+                            read(_guard_path(where/'results.json')),task['地区'],state)
+                except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+                    result['入库诊断提示']='只读候选核对失败，保留原状并核实'
             if a.action in ('tick','resume','checkpoint','issue','finish','sweep') and result.get('状态')!='本机已有巡查在执行':
                 try:
                     return _issue_sync(a,binding,rows,state,root,con,result)
@@ -5632,6 +5642,13 @@ def _checkup_db(root,name,callback):
     _board_check(stamp()==before,'本机有并行进展，稍后重读')
     return result
 
+
+
+def _depot_routes(info,state,feedback):
+    day=_board_time().date()
+    rows,counts=_learn_merge(_learn_files(feedback),day)
+    nav={**_learn_adjust(info,state,_learn_index(rows,day),day),'反馈统计':counts}
+    return _transfer_ready(nav,state,rows,day)
 
 def _checkup_schedule_diff(data,ident,cadence):
     """Generate expectations only from the original binding. Never export prompt text or identifiers."""
@@ -5833,7 +5850,12 @@ def _checkup_progress(con,binding,job,rows):
                and r['状态']=='执行中' and r['执行端']==binding['成员名']}
         _board_check(known['领取记录'] in heads and known['范围号']==saved[1] and known['任务号']==job['任务号']
                      and all(known[k]==binding[k] for k in ('节点','目标')),'团队查重记录属于其他任务或设备')
-    frozen,last=check_baseline(folder,plan)
+    try:
+        frozen,last=check_baseline(folder,plan)
+    except (ValueError,OSError):
+        detail.update(断点='未通过或正在变化，请核实原登记、断点三表及证据，禁止自动重建',
+                     定位建议='先对静止副本运行 evidencecare inspect，核对缺失和摘要变化')
+        return detail
     visits=last['尝试记录']
     marks={_fp([key,x]) for key,items in visits.items() for x in items}|{'journal'}
     marks.update(_fp([key,val]) for key,val in last.get('栏目基线',{}).items())
@@ -5849,6 +5871,11 @@ def _checkup_progress(con,binding,job,rows):
                  '待办、异常或快照不一致')
     detail.update(断点='已核登记范围与本地快照',快照摘要=last['快照号'][:10],已留尝试数=sum(map(len,visits.values())),
                   可执行数=last['可执行数'],受限待核数=last['受限待核数'])
+    try:
+        board=_board_state(rows,binding['表标识'])
+        detail['归档候选']=_depot_local(folder,plan,results,job['地区'],board,known if proof.exists() else None)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+        detail['归档提示']='候选核查失败，保留原件并重新核验'
     return detail
 
 
@@ -5900,6 +5927,7 @@ def _checkup(a):
             return con.execute("SELECT count(*) FROM attempts WHERE tab=? AND state='pending'",(tab,)).fetchone()[0]
         result['待确认写入数']=_checkup_db(root,'board-writer.sqlite3',writer)
     if a.schedule:
+        original=None
         result['计划核对']={'已核实':False,'提示词逐字一致':None,'差异列表':[]}
         try:
             original=_auto_observation(a.schedule)
@@ -5910,6 +5938,13 @@ def _checkup(a):
             result['定时计划']={k:plan[k] for k in ('状态','模式','周期分钟','下次运行时间')}
         except (ValueError,OSError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
             result['定时计划']='清单、启用、提示词、时间或周期不符。保留原计划，不自动补建'
+            paused=_depot_paused(original,ident,a.cadence,result['计划核对']) if isinstance(original,dict) else None
+            if paused and original==_auto_observation(a.schedule):
+                result.update(计划暂停=True,定时计划='原计划已暂停，保留暂停，历史运行仅供回顾')
+                if a.history:
+                    try:result['运行记录']=_checkup_history(a.history,paused)
+                    except (ValueError,OSError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
+                        result['运行记录']='暂停期间历史核对未通过'
             if result['计划核对']['提示词逐字一致'] is False:
                 result['定时计划']='客户端原始提示词与本机绑定预期不符，请核对差异位置，禁止改写提示词重放'
         else:
@@ -5918,6 +5953,8 @@ def _checkup(a):
                 result['运行记录']='记录不完整、冲突或时点不符，未确认真实定时触发'
     _board_check(_auto_observation(a.facts)==facts and board_read(sheet)==rows and
                  hashlib.sha256(sheet.read_bytes()).hexdigest()==facts['总表摘要'],'核对期间快照已变化，请重新回读')
+    if ident['角色']=='负责人':result['总表调度']=_depot_dispatch(state,result)
+    result['资料入库']=_depot_status(result,rows)
     return _stable_check(a,result,rows,state)
 
 
@@ -5976,6 +6013,7 @@ def main():
     _efficiency_parser(sub)
     _health_parser(sub)
     _collect_parser(sub)
+    _radar_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -6008,6 +6046,8 @@ def main():
         elif a.cmd=='evidencecare':info=_evidencecare_run(a)
         elif a.cmd=='efficiency':info=_efficiency_run(a)
         elif a.cmd=='health':info=_health_run(a)
+        elif a.cmd=='transfer':info=_transfer_run(a)
+        elif a.cmd=='radar':info=_collect_radar(a) if a.action=='scan' else _radar_demo(a)
         elif a.cmd=='collect':info=_fetchpublic_run(a) if a.action=='fetch' else _collect_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
@@ -6034,13 +6074,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_'),('clientmap','_clientmap_'),('evidencecare','_evidencecare_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('evidencecare','_evidencecare_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()

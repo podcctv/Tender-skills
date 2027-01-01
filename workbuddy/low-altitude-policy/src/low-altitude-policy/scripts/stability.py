@@ -111,6 +111,14 @@ def _stable_markdown(doc):
                       f"同号冲突 {local['异常包同号冲突数']}。",
                       '已见记录须核原写入凭据。同号冲突停写。保留未回读原包，切勿重复收尾或重发。'])
     else:lines.append('队列未核实，不能视为已清空。')
+    depot=view.get('资料入库')
+    if depot:
+        lines+=['','## 总表调度与资料入库','',f"当前索引 {depot['已登记索引数']} 个。实时实物另以完整目录回读为准。"]
+        if depot['新增总表行'] is not None:
+            lines.append(f"新增 {depot['新增总表行']} 行，其中草稿 {depot['新增草稿行']}、发布 {depot['新增发布行']}、续期 {depot['新增续期行']}、异常 {depot['新增异常行']}、原件登记 {depot['新增原件登记行']}。")
+        info=view.get('总表调度')
+        if info:lines.append(f"容量已满 {info['容量已满人数']} 人，待评判 {info['待评判数']} 项，可建议 {info['本轮可建议数']} 项，暂缓 {info['暂缓数']} 项。本次未发布。")
+        lines+=['']+['- '+s for s in depot['待处理']]
     lines+=['','## 定时记录','']
     if isinstance(history,dict) and '定时次数' in history:
         lines.extend([history['范围说明']+'。',
@@ -164,6 +172,7 @@ def _stable_check(a,result,rows,state):
         _board_check(prev and any(r['类型']=='配置' for r in prev),'旧快照缺少初始化行')
         result['总表变化']=_stable_delta(rows,_stable_prefix(prev))
         _board_check(result['总表变化']['已核前缀'],'旧快照与当前历史不符')
+        result['资料入库']=_depot_status(result,rows,result['总表变化'])
     if getattr(a,'report_out',None):
         out=a.report_out.absolute()
         _board_check(not out.is_relative_to(_collab_home(readonly=True)[0]) and not out.is_relative_to(REF.parent),
@@ -238,6 +247,8 @@ def _stable_auto(a,info):
                      本轮=dict(运行号前缀=run[:10],已结束=True,暂停原因=info['原暂停原因'],
                               结束时间戳=info['结束时间戳'],首尾版本一致=same if anchor else None,
                               起始摘要=anchor.get('总表摘要'),客户端触发来源='未按运行标识关联，不能从技能运行号推定'))
+            view['资料入库']=_depot_status(view,rows,doc['总表变化'])
+            info['资料入库']=view['资料入库']
             info.update(_stable_save(target/'收尾',doc))
     except Exception:
         info['报告提醒']='本机报告或基线未生成，保留原操作结果。可另做只读核对，禁止重试写入或重复结束'

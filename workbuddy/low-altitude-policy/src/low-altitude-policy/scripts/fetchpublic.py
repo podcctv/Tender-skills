@@ -11,7 +11,7 @@ def _fetchpublic_plan(path):
     jobs={};known={}
     for item in raw['items']:
         check(isinstance(item,dict) and set(item)=={'group','kind','url'} and
-              all(isinstance(s,str) for s in item.values()) and item['kind'] in ('导航','采购','公告列表'),
+              all(isinstance(s,str) for s in item.values()) and item['kind'] in ('导航','采购','公告列表','政府采购'),
               '仅允许明确的本级导航或受支持采购入口，不接受请求头和额外字段')
         key=_collect_url({**item,'code':code})
         group=item['group']

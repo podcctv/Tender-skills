@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.16.0
+
+[Board diagnostics](src/low-altitude-policy/references/depot.md) distinguish actual registrations from renewals and issue reports. A paused plan stays paused. [Procurement](src/low-altitude-policy/references/govproc.md) adds central and local notice formats and selected provincial sources. [Route recommendations](src/low-altitude-policy/references/transfer.md) use same-level experience across regions. The [local alerts page](src/low-altitude-policy/references/radar.md) separates deadlines, estimates and unresolved changes. No external notification is sent.
+
 ## Release 1.15.0
 
 [Collection and review](src/low-altitude-policy/references/collect.md) connect verified local captures to the existing patrol. Public GET requests require an explicit plan. Route feedback is scoped to the assignment. The Shaoxing municipal group adapter matches single-source notices with single-lot awards, distinguishes discounts from prices, and retains earlier evidence when a page changes or disappears. The private review page and CSV files are advisory. Run python -IB scripts/batch.py collect selftest offline.
