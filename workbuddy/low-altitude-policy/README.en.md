@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.17.0
+
+Run a single-owner pilot using [typed instructions](src/low-altitude-policy/references/order.md), immutable attempt copies and [verified PDF intake](src/low-altitude-policy/references/solo.md). Upgrade every reader before writing the first instruction. WorkBuddy performs remote operations. Missing historical evidence stays open and blocks batch acceptance.
+
 ## Release 1.16.1
 
 The [offline report check](src/low-altitude-policy/references/batch.md) uses explicit local paths to Node, playwright-core and bundled Chromium. It checks search, filters and reset on the collection report and rendering on five other reports. Missing dependencies leave the UI check untested. The workflow never falls back to the system browser, remote debugging or an installer.

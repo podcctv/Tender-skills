@@ -91,9 +91,8 @@ def _efficiency_journal(folder,scope,data,trusted):
                   '尝试记录不完整或重复')
             ids.add(item['记录号'])
             if not trusted:
-                path=item['证据']
-                if path not in seen:seen[path]=file_facts(folder,path)['摘要值']
-                check(seen[path]==item['摘要值'],'尝试证据已变化')
+                # One path can legitimately represent different responses over time.
+                check(_evidencecare_match(folder,item,cache=seen,scope=scope['范围号']),'尝试证据已变化')
     for job in jobs:
         items=history.get(job['编号'],[])
         check(len(items)==job['尝试次数'] and job.get('断点')==(items[-1] if items else None),'待办断点不符')

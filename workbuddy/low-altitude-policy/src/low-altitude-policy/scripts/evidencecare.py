@@ -1,9 +1,14 @@
 """Local diagnostics for references and verified, non-destructive single-file recovery."""
 def _evidencecare_parser(sub):
-    parser=sub.add_parser('evidencecare',help='只读诊断本机证据，按既有完整摘要与大小单件隔离恢复')
+    parser=sub.add_parser('evidencecare',help='本机证据只读诊断、尝试原字节保全与单件隔离恢复')
     cmd=parser.add_subparsers(dest='care_action',required=True)
     cmd.add_parser('selftest')
     cmd.add_parser('demo').add_argument('--out',type=Path,required=True)
+    vault=cmd.add_parser('archive',help='只为既有尝试按原摘要追加本机留存，不覆盖原件或改写断点')
+    vault.add_argument('--folder',type=Path,required=True)
+    vault.add_argument('--candidate',type=Path,action='append',default=[])
+    vault.add_argument('--out',type=Path)
+    vault.add_argument('--preview',action='store_true')
     for op in ('inspect','recover'):
         p=cmd.add_parser(op)
         p.add_argument('--folder',type=Path,required=True)
@@ -318,6 +323,13 @@ def _evidencecare_run(a):
             folder=None
         else:
             folder=_evidencecare_path(a.folder,'dir')
+            if a.care_action=='archive':
+                target=_evidencecare_destination(a.out,folder) if a.out else None
+                result=_evidencecare_archive(folder,a.candidate,preview=a.preview)
+                if target:
+                    target.mkdir(mode=0o700)
+                    write(target/'尝试保全.json',result)
+                return result
             if a.care_action=='recover':
                 return _evidencecare_recover(folder,a.item,a.candidate,a.out)
             report=_evidencecare_review(folder,a.candidate,a.relative)
@@ -329,3 +341,206 @@ def _evidencecare_run(a):
         return report
     except (OSError,RuntimeError) as exc:
         raise ValueError('本次证据处理未完成，保留原件并核实本机输入与输出位置。'+_evidencecare_error(exc)) from exc
+
+
+def _evidencecare_record(item):
+    """Validate the original attempt before deriving any storage key."""
+    _board_check(isinstance(item,dict) and present(item.get('编号')) and
+                 item.get('记录号')==digest({k:v for k,v in item.items() if k not in ('登记时间','记录号')}),
+                 '尝试记录号不符，拒绝留存')
+    rel=_evidencecare_rel(item.get('证据'))
+    sha=item.get('摘要值')
+    _board_check(rel and not rel.casefold().startswith('续查/尝试留存/') and
+                 isinstance(sha,str) and re.fullmatch('[a-f0-9]{64}',sha),'尝试证据相对路径或原摘要不合规')
+    sizes=[item[k] for k in ('大小','响应字节数') if item.get(k) is not None]
+    _board_check(all(type(n)==int and n>0 for n in sizes) and len(set(sizes))<=1,'尝试登记大小有冲突')
+    return rel,sha,sizes[0] if sizes else None
+
+
+def _evidencecare_scope(folder):
+    plan=read(_evidencecare_path(folder/'plan.json'))
+    scope=plan.get('范围号')
+    _board_check(scope==digest({k:v for k,v in plan.items() if k!='范围号'}),'批次范围发生变化')
+    return scope
+
+
+def _evidencecare_slot(folder,scope,sha):
+    _board_check(re.fullmatch('[a-f0-9]{20}',scope) and re.fullmatch('[a-f0-9]{64}',sha),'留存键不合规')
+    return folder/'续查'/'尝试留存'/scope/sha/'原件.bin'
+
+
+def _evidencecare_bytes(path,cache,guards=None):
+    """A denied response can prove an attempt. Matching bytes never certify usable policy content."""
+    try:stamp=_evidencecare_stat(path)
+    except FileNotFoundError:stamp=None
+    if guards is not None:
+        _board_check(guards.setdefault(path,stamp)==stamp,'证据读取期间变化')
+    if not stamp:return None
+    if (path,stamp) not in cache:
+        facts=file_facts(path.parent,path.name)
+        _board_check(_evidencecare_stat(path)==stamp,'证据读取期间变化')
+        cache[path,stamp]=(facts['摘要值'],facts['大小'])
+    return cache[path,stamp]
+
+
+def _evidencecare_match(folder,item,*,cache=None,scope=None):
+    """Resolve only historical attempt proofs. Current document checks must still use their original paths."""
+    try:
+        rel,sha,size=_evidencecare_record(item)
+        cache={} if cache is None else cache
+        folder=_evidencecare_path(folder,'dir')
+        def same(facts):return bool(facts and facts[0]==sha and (size is None or facts[1]==size))
+        # Validate the reference even when the stored bytes can prove the attempt.
+        # A damaged existing vault slot must never be hidden by a good live path.
+        raw=_evidencecare_bytes(folder/rel,cache)
+        target=_evidencecare_slot(folder,scope or _evidencecare_scope(folder),sha)
+        saved=_evidencecare_bytes(target,cache)
+        return same(raw if saved is None else saved)
+    except (OSError,ValueError,TypeError,RuntimeError,AttributeError):
+        return False
+
+
+def _evidencecare_copy(target,source,expected):
+    """Publish a complete inert file once, via a temporary sibling directory on the same volume."""
+    parent=target.parent.parent
+    for p in (parent.parent.parent,parent.parent,parent):
+        _evidencecare_path(p.parent,'dir')
+        p.mkdir(mode=0o700,exist_ok=True)
+        _evidencecare_path(p,'dir')
+    stamp=_evidencecare_stat(source)
+    flags=os.O_RDONLY|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)
+    with tempfile.TemporaryDirectory(prefix='.pin-',dir=parent) as temp:
+        slot=Path(temp)/'stage'
+        slot.mkdir(mode=0o700)
+        staged=slot/target.name
+        with os.fdopen(os.open(source,flags),'rb') as inp,staged.open('xb') as out:
+            st=os.fstat(inp.fileno())
+            _board_check((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)==stamp,'证据已被替换')
+            remain=expected[1]
+            while remain:
+                block=inp.read(min(remain,1048576))
+                _board_check(block,'证据字节不完整')
+                out.write(block)
+                remain-=len(block)
+            _board_check(not inp.read(1),'证据字节有变化')
+            out.flush()
+            os.fsync(out.fileno())
+        _board_check(_evidencecare_bytes(staged,{})==expected and _evidencecare_stat(source)==stamp,
+                     '留存件独立回读或证据复核失败')
+        _evidencecare_path(parent,'dir')
+        _board_check(not os.path.lexists(target.parent),'留存位置已占用，请先核对')
+        slot.rename(target.parent)
+    _board_check(_evidencecare_bytes(target,{})==expected,'留存件落盘后回读不符')
+
+
+def _evidencecare_pin(folder,item):
+    """Persist the current bytes before recording a new attempt. Never alter the caller's record."""
+    try:
+        folder=_evidencecare_path(folder,'dir')
+        rel,sha,size=_evidencecare_record(item)
+        target=_evidencecare_slot(folder,_evidencecare_scope(folder),sha)
+        expected=_evidencecare_bytes(folder/rel,{})
+        _board_check(expected and expected[0]==sha and (size is None or expected[1]==size),
+                     '尝试证据已变化，停止登记并核对原件')
+        previous=_evidencecare_bytes(target,{})
+        if previous is None:_evidencecare_copy(target,folder/rel,expected)
+        else:_board_check(previous==expected,'历史留存件摘要异常，禁止覆盖')
+        return target
+    except (OSError,RuntimeError) as exc:
+        raise ValueError('尝试保全失败，请核对本机目录权限和空间。'+_evidencecare_error(exc)) from exc
+
+
+def _evidencecare_attempts(folder):
+    return _evidencecare_archive(folder,preview=True)
+
+
+def _evidencecare_archive(folder,candidates=(),*,preview=False):
+    """Backfill only proven bytes. Reconstruct the recorded snapshot input from the saved views."""
+    folder=_evidencecare_path(folder,'dir')
+    _board_check(len(candidates)<=64,'请指定不超过64件已获准的本机原件')
+    paths=('plan.json','results.json','栏目任务.json','续查/任务进度.json','续查/待办队列.json','续查/异常记录.json')
+    guards={folder/name:_evidencecare_stat(folder/name) for name in paths}
+    _board_check(all(v[2]<=64*1024*1024 for v in guards.values()),'台账超过单件诊断范围')
+    scope=_evidencecare_scope(folder)
+    plan,data,channels,last,q,alerts=[read(folder/name) for name in paths]
+    _board_check(all(isinstance(o,dict) and o.get('范围号')==scope for o in (plan,data,channels,last,q,alerts))
+                 and all(o.get('格式')=='policy-1.2' and o.get('快照号')==last.get('快照号') for o in (last,q,alerts)),
+                 '批次与三表范围或快照不符')
+    frozen,_=check_baseline(folder,plan)
+    history=last['尝试记录']
+    jobs=q['可执行']+q['受限待核']
+    omit={'尝试次数','断点','分栏断点','受阻子任务','可续子任务'}
+    extras={'格式','快照号','下一动作','受限待核数','可执行数','栏目基线','尝试记录'}
+    report={k:v for k,v in last.items() if k not in extras}
+    report.update(提示=alerts['提示'],待核栏目=alerts['待核栏目'],
+                  待办=sorted([{k:v for k,v in job.items() if k not in omit} for job in jobs],
+                              key=lambda job:(job['优先级'],job['编号'])))
+    _board_check(isinstance(history,dict) and frozen==last['栏目基线']
+                 and last['快照号']==digest([report,frozen,history])
+                 and last['可执行数']==len(q['可执行']) and last['受限待核数']==len(q['受限待核'])
+                 and q['受限待核']==alerts['受限待核'],'断点内容不一致，保留历史')
+    for job in jobs:
+        visits=history.get(job['编号'],[])
+        _board_check(job.get('尝试次数')==len(visits) and job.get('断点')==(visits[-1] if visits else None),
+                     '待办与尝试历史不符')
+    items=[]
+    ids=set()
+    for key,rows in history.items():
+        _board_check(isinstance(rows,list),'尝试记录应为数组')
+        for item in rows:
+            rel,sha,size=_evidencecare_record(item)
+            _board_check(key==item['编号'] and item['记录号'] not in ids,'尝试归属不符或记录重复')
+            ids.add(item['记录号'])
+            items.append((item,folder/rel,_evidencecare_slot(folder,scope,sha),sha,size))
+    cache={}
+    choices={}
+    for candidate in candidates:
+        source=_evidencecare_path(candidate)
+        facts=_evidencecare_bytes(source,cache,guards)
+        choices.setdefault(facts[0],(source,facts))
+    to_copy={}
+    deficits=[]
+    current=retained=available=0
+    missing=[]
+    for item,path,target,sha,size in items:
+        def matches(pair):return bool(pair and pair[0]==sha and (size is None or pair[1]==size))
+        try:
+            raw=_evidencecare_bytes(path,cache,guards)
+            saved=_evidencecare_bytes(target,cache,guards)
+            if matches(raw):
+                current+=1
+                choices[sha]=(path,raw)
+            if saved is not None:
+                _board_check(matches(saved),'EVIDENCE_VAULT_CONFLICT')
+                retained+=1
+                continue
+            code='EVIDENCE_HASH' if raw else 'EVIDENCE_MISSING'
+        except (ValueError,OSError,RuntimeError) as exc:
+            code=_evidencecare_problem(exc)
+        missing.append((item,target,sha,size,code))
+    # An independent original path in this same journal may already contain
+    # identical bytes. Resolve once per digest, without merging attempt IDs.
+    for item,target,sha,size,code in missing:
+        if code in ('EVIDENCE_HASH','EVIDENCE_MISSING') and sha in choices:
+            source,facts=choices[sha]
+            if size is None or size==facts[1]:
+                available+=1
+                to_copy.setdefault(target,(source,facts))
+                continue
+            code='EVIDENCE_SIZE'
+        ident=item['编号']
+        if not re.fullmatch(r'[一-鿿]{2,8}:[a-zA-Z]{1,5}[0-9]{1,7}',ident):ident='ID-'+digest(ident)
+        deficits.append(dict(编号=ident,记录号=item['记录号'],摘要值=sha,代码=code))
+    _evidencecare_unchanged(guards)
+    written=0
+    if not preview:
+        for target,(source,facts) in to_copy.items():
+            _evidencecare_copy(target,source,facts)
+            guards.pop(target,None)
+            _board_check(_evidencecare_bytes(target,cache,guards)==facts,'留存件写入后变化')
+            written+=1
+    _evidencecare_unchanged(guards)
+    return dict(格式='attempt-vault-1',范围号=scope,快照号=last['快照号'],仅预览=preview,尝试数=len(items),
+                原路径匹配数=current,可新增件数=len(to_copy),新增保全数=written,已保全数=retained+(0 if preview else available),
+                缺口数=len(deficits),缺口=deficits,全部匹配=not deficits,允许上传=False,允许自动结案=False,
+                原件已更改=False,三表已更改=False,说明='保全副本只用于重放历史尝试，不能补作当期原件、效力依据或上传凭据。')

@@ -47,6 +47,13 @@ class LocalUI(unittest.TestCase):
                 self.assertEqual((result['状态'],result['静态检查']),('未实测','模板符合'))
                 launch.assert_not_called()
 
+    def test_absent_chromium_reports_the_dependency_without_search_or_launch(self):
+        with patch.object(self.args,'chromium',self.home/'missing'/('chrome'+self.ext)),patch('subprocess.run') as launch:
+            result=b._offline_ui(self.args)
+            self.assertEqual(result['状态'],'未实测')
+            self.assertIn('Chromium路径不存在',result['原因'])
+            launch.assert_not_called()
+
     def test_local_windows_paths(self):
         for name in [r'\\server\share\a',r'C:\WindowsApps\chrome.exe',r'C:relative',
                      r'C:\a\..\chrome.exe',r'chrome://inspect',r'C:\temp\file:stream']:
