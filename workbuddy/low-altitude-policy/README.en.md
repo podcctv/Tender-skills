@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.20.0
+
+The owner can explicitly authorize a limited number of newly found government PDFs from named hosts and search groups. WorkBuddy checks inventory before download, compares the official page and the original, and verifies the uploaded bytes and the shared index before counting a new archive. Existing instructions grant no additional authority. Idle cycles avoid unnecessary renewals and retain repeat counts for unchanged reminders. Upgrade all readers before issuing a C2 instruction.
+
 ## Release 1.19.0
 
 The owner can approve bounded runs on one device. WorkBuddy alternates approved PDF uploads and scoped searches, honors retry deadlines, and reserves time for receipts. Lost acknowledgements can be reconciled against the original permit and a fresh, independent read of the board. New documents require review. The existing schedule and its paused state are preserved.

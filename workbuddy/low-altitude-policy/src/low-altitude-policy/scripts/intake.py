@@ -72,6 +72,7 @@ def _intake_list(folder,binding,job,command):
               and manifest['范围号']==_evidencecare_scope(folder)
               and manifest['任务头']==json.loads(command['数据'])['任务头'],'连续采集清单与原批准不符')
         _cycle_validate(manifest,ids)
+        if manifest['格式']=='cycle-2':return _newdoc_expand(folder,job,command,manifest,seal)
         return manifest
     check(_fp(manifest)==seal and manifest['格式']=='archive-1' and
           manifest['归属']==_intake_binding(binding,job) and manifest['范围号']==_evidencecare_scope(folder)
@@ -130,7 +131,7 @@ def _intake_match(pin,current):
 def _intake_limits(binding,state,job,folder,command,gaps):
     manifest=_intake_list(folder,binding,job,command)
     selected=manifest['清单']
-    scan={x['版本号']:x for x in _selection_scan(folder,job,gaps,only=[p['版本号'] for p in selected])}
+    scan={x['版本号']:x for x in _newdoc_scan(folder,job,gaps,manifest,only=[p['版本号'] for p in selected])}
     pending=[]
     isolated=list(manifest['隔离'])
     for pin in selected:
@@ -148,14 +149,15 @@ def _intake_limits(binding,state,job,folder,command,gaps):
                 continue
         pending.append(vid)
     return dict(批量归档=True,仅限指定操作=True,允许提交=False,批准版本=[i['版本号'] for i in selected],
-                待逐件核对=pending,归档隔离=isolated,清单号=_fp(manifest))
+                待逐件核对=pending,归档隔离=isolated,清单号=manifest.get('原清单号') or _fp(manifest))
 
 
 def _intake_feedback(result,job):
     for d in result.get('归档隔离',[]):
         yield dict(事件号='pdf-'+_fp([job['任务号'],job['轮次'],result['清单号'],d['版本号'],d['代码']]),
                    类别='异常',环节='归档',代码=d['代码'],位置=d['版本号'] or '主件台账',摘要=d['原因'],
-                   下一步='核对主件与许可，修复后由负责人另行指定，禁止覆盖历史')
+                   下一步='复核本组原始详情、独立原件和核验记录' if d['代码'].startswith('NEW_') else
+                        '核对主件与许可，修复后由负责人另行指定，禁止覆盖历史')
 
 
 def _unresolved_released(folder,root,team,key,run,proof=None):
@@ -357,7 +359,7 @@ def _intake_next(folder,binding,job,order,state,remote,scan,*,remember=False):
                 issues.append('原传输结果或实物尚未核清，禁止再次发送')
     step='暂停对账' if issues else first[2]['状态'] if first else '本清单已处理'
     return dict(状态=step,下一件=first[0]['版本号'] if first and not issues else '',明细=results,
-                清单号=_fp(manifest),阻塞原因=issues,已复验数=sum(r['状态']=='已复验' for r in results),
+                清单号=manifest.get('原清单号') or _fp(manifest),阻塞原因=issues,已复验数=sum(r['状态']=='已复验' for r in results),
                 本批隔离数=sum(r['状态']=='隔离' for r in results),预筛隔离=manifest['隔离'],
                 预筛复用=manifest['复用'],预筛跳过数=manifest['跳过数'],超限留待下批=manifest['超限数'],
                 待复验数=sum(r['状态']=='待复验' for r in results),
@@ -389,7 +391,7 @@ def _intake_gate(a,folder,binding,job,order,rows,state):
     _intake_context(a,binding,job,order,rows,folder,reserve=reserve)
     remote=_intake_remote(folder,a,binding,state,job,rows)
     signed=_intake_list(folder,binding,job,order)
-    scan=_selection_scan(folder,job,_solo_attempts(folder),only=[p['版本号'] for p in signed['清单']])
+    scan=_newdoc_scan(folder,job,_solo_attempts(folder),signed,only=[p['版本号'] for p in signed['清单']])
     view=_intake_next(folder,binding,job,order,state,remote,scan,remember=True)
     if order['结果']=='连续采集':
         _cycle_gate(folder,binding,job,order,state,a,view,signed)
@@ -422,7 +424,7 @@ def _intake_index(folder,binding,job,command,a,limits):
     pins=[p for p in manifest['清单'] if p['摘要值']==doc.get('摘要值')]
     check(len(pins)==1,'回执不在本轮批准清单')
     pin=pins[0]
-    item=next((x for x in _selection_scan(folder,job,limits.get('历史缺证',[])) if x['版本号']==pin['版本号']),None)
+    item=next((x for x in _newdoc_scan(folder,job,limits.get('历史缺证',[]),manifest) if x['版本号']==pin['版本号']),None)
     check(_intake_match(pin,item),'已核销原件或授权范围发生变化')
     check(doc.get('大小')==pin['大小'] and policy_key(doc)==pin['政策键'] and doc.get('已核') is True and
           a.data==folder/'logs'/('solo-index-'+_fp(doc)+'.json'),'索引输入必须来自本件的原始核销输出')
@@ -565,6 +567,6 @@ def _intake_before_append(binding,rows,row):
     pins=[p for p in manifest['清单'] if p['摘要值']==doc['摘要值'] and p['政策键']==policy_key(doc)]
     _board_check(len(pins)==1,'待登记件已超出批准范围')
     pin=pins[0]
-    current=_selection_scan(folder,job,_solo_attempts(folder),only=[pin['版本号']])
+    current=_newdoc_scan(folder,job,_solo_attempts(folder),manifest,only=[pin['版本号']])
     _board_check(len(current)==1 and _intake_match(pin,current[0]) and not _intake_hold(command,pin),
                  '登记前主件或归档许可有变化，请保留原票对账')

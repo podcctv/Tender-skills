@@ -35,7 +35,7 @@ class Cycle(unittest.TestCase):
                     目录完整=True, 远端文件=f.remote)
         team.update(snapshot or {})
         (self.folder/'logs/team.json').write_text(json.dumps(team), encoding='utf8')
-        scope = ['--run', run or f.run] if action in ('take','record','release','next') else []
+        scope = ['--run', run or f.run] if action in ('take','record','release','lookup','next') else []
         result = c.cli('cycle', action, '--workspace', c.work, '--sheet', self.h.s.live,
                        '--facts', c.facts, '--folder', self.folder, '--snapshot', 'logs/team.json',
                        *f.job, *scope, *args, reject=reject)

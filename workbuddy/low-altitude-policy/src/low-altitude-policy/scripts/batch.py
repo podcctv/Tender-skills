@@ -2154,6 +2154,99 @@ def _issue_ack(con,binding,row):
                        (scope,rid,found[0])).rowcount
 
 
+def _issue_reminder(con,binding,job,known,result,item,channel,context):
+    """Optional coalescing failures must never discard a current observation."""
+    import sqlite3
+    try:
+        return _issue_prior_notice(con,binding,job,known,result,item,channel,context)
+    except (sqlite3.Error,ValueError,TypeError,KeyError,OverflowError):
+        result['提醒合并提示']='本机重复核对不可用，按原事件号记录'
+        return item
+
+
+def _issue_prior_notice(con,binding,job,known,result,item,channel,context):
+    """Reuse the original event only for a matching automatic reminder. Never edit a packet."""
+    scope=_auto_scope(binding)
+    slot=_fp([scope,job['任务号'],job['轮次'],channel])
+    if context is None:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_reminders'").fetchone():
+            con.execute('DELETE FROM issue_reminders WHERE slot=?',(slot,))
+        return item
+    source=item['事件号']
+    mark=_fp([context,{k:v for k,v in item.items() if k!='事件号'}])
+    now=int(_board_time().timestamp())
+    con.execute('CREATE TABLE IF NOT EXISTS issue_reminders('
+                'slot TEXT PRIMARY KEY,mark TEXT,original TEXT,latest TEXT,since INTEGER,repeats INTEGER)')
+    prev=con.execute('SELECT mark,original,latest,since,repeats FROM issue_reminders WHERE slot=?',(slot,)).fetchone()
+    # A reread of a frozen pre-screen is the very same observation. Do not
+    # attribute a later change of local metadata to that earlier approval.
+    if prev and (prev[2]==source or (prev[0]==mark and 0<=now-prev[3]<86400)):
+        original=prev[1]
+        key='I'+_fp([scope,job['任务号'],job['轮次'],original])[:32]
+        prior=con.execute('SELECT digest FROM issue_keys WHERE scope=? AND item=?',(scope,key)).fetchone()
+        old=known.get((binding['成员名'],key))
+        body=_issue_item(dict(item,事件号=key))
+        if prior==(_fp(body),) or (old and old[1]==body):
+            if source!=prev[2]:
+                con.execute('UPDATE issue_reminders SET latest=?,repeats=repeats+1 WHERE slot=?',(source,slot))
+                result.setdefault('合并提醒',[]).append(dict(代码=item['代码'],原事件号前缀=key[:11],累计合并=prev[4]+1))
+            return dict(item,事件号=original)
+    con.execute('INSERT OR REPLACE INTO issue_reminders VALUES(?,?,?,?,?,0)',(slot,mark,source,source,now))
+    return item
+
+
+def _issue_intake(con,binding,job,known,result):
+    """Only coalesce unchanged pre-screen metadata. A failed read, transfer or proof is a separate incident."""
+    items=list(_solo_feedback(result,job))
+    codes={'PDF_CONTAINER','PDF_IDENTITY','PDF_PERMISSION','PDF_REVIEW','PDF_EVIDENCE'}
+    if not any(x['代码'] in codes for x in items):return items
+    try:
+        rows=read(_guard_path(Path(result['批次目录'])/'results.json'))['文件版本']
+        by_id={}
+        for row in rows:by_id.setdefault(row.get('版本号'),[]).append(row)
+    except (OSError,TypeError,KeyError,ValueError,AttributeError):
+        return items
+    restored=sorted(row['记录号'] for row,item in known.values()
+                    if row['任务号']==job['任务号'] and item['类别']=='已恢复')
+    for n,item in enumerate(items):
+        vid=item['位置']
+        if item['代码'] not in codes or not re.fullmatch('V[0-9]{3}',vid):continue
+        sources=by_id.get(vid,[])
+        if len(sources)!=1:continue
+        items[n]=_issue_reminder(con,binding,job,known,result,item,'筛查-'+vid,
+                                 [result['范围号'],sources[0],restored])
+    return items
+
+
+def _issue_pause(con,binding,job,known,result,rows,a):
+    """Every actual stop remains in finished_runs. Collapse unchanged capacity notices only."""
+    why=a.pause_reason
+    notice=dict(事件号='pause-'+a.run,环节='巡检',类别='异常',代码='COLLECTION_PAUSE',
+                摘要=why,位置='本机巡检',下一步='刷新查重计划，核对原始上传响应或活动记录、派生网页和独立回读'
+                if why=='网页转换待核' else '下轮先核实暂停原因再续查')
+    if not job:return notice
+    scope=_auto_scope(binding)
+    slot=_fp([scope,job['任务号'],job['轮次']])
+    if (why not in ('窗口不足','客户端限制') or not result.get('采集效率') or
+            result.get('统计提醒') or _auto_pending(con,scope)):
+        return _issue_reminder(con,binding,job,known,result,notice,'暂停',None)
+    record=con.execute('SELECT scope,marks,path FROM checkpoints WHERE slot=?',(slot,)).fetchone()
+    try:
+        folder=Path(record[2])
+        _batch_path(Path(binding['工作空间']),folder)
+        current=read(_guard_path(folder/'续查'/'任务进度.json'))
+        snap=current['快照号']
+        if current['范围号']!=record[0] or snap[:10]!=result['采集效率']['本次快照']:
+            raise ValueError('收尾时断点变化')
+    except (ValueError,OSError,TypeError,KeyError,AttributeError):
+        return _issue_reminder(con,binding,job,known,result,notice,'暂停',None)
+    changes=[r['记录号'] for r in rows if r['任务号']==job['任务号'] and
+             (r['类型'] in ('指令','原件','线索') or (r['类型']=='异常' and
+              any(x['代码']!='COLLECTION_PAUSE' or x['类别']=='已恢复' for x in json.loads(r['数据'])['明细'])))]
+    return _issue_reminder(con,binding,job,known,result,notice,'暂停',
+                           [record[:2],snap,changes,result['窗口核对']['最早限制']])
+
+
 def _issue_sync(a,binding,rows,state,root,con,result):
     """A separate delivery lane never prevents a claim, renewal, recovery or receipt check."""
     who=binding['成员名']
@@ -2176,15 +2269,17 @@ def _issue_sync(a,binding,rows,state,root,con,result):
         _board_check(job and a.head==job['记录号'],'异常须与本机任务头一致')
         result['新增异常数']=_record_issues(con,binding,job,_issue_inputs(a.data),known)
     elif job and result.get('批次目录') and a.action in ('checkpoint','tick','resume'):
-        logs=itertools.chain(_solo_feedback(result,job),_checkpoint_issues(Path(result['批次目录']),job),_collect_incidents(result))
+        logs=itertools.chain(_issue_intake(con,binding,job,known,result),
+                             _checkpoint_issues(Path(result['批次目录']),job),_collect_incidents(result))
         _record_issues(con,binding,job,logs,known,checkpoint=True)
     status=result.get('状态','')
     if a.action=='finish' and result.get('已结束') is False:
         _record_issues(con,binding,job or {},[dict(事件号='stop-'+a.run,环节='巡检',类别='异常',代码='EARLY_FINISH',
                        摘要='尚有可执行项，已拦截提前结束',位置='本机巡检',下一步='回读当前任务后继续采集')],known)
-    if a.action=='finish' and result.get('已结束') and a.pause_reason and a.pause_reason!='用户暂停':
-        _record_issues(con,binding,job or {},[dict(事件号='pause-'+a.run,环节='巡检',类别='异常',代码='COLLECTION_PAUSE',
-                       摘要=a.pause_reason,位置='本机巡检',下一步='刷新查重计划，核对原始上传响应或活动记录、派生网页和独立回读' if a.pause_reason=='网页转换待核' else '下轮先核实暂停原因再续查')],known)
+    if a.action=='finish' and result.get('已结束'):
+        notice=_issue_pause(con,binding,job,known,result,rows,a)
+        if a.pause_reason and a.pause_reason!='用户暂停':
+            _record_issues(con,binding,job or {},[notice],known)
     if status.startswith(('断点异常','本人多项','待核旧批次')) or (result.get('在途记录号') and a.action=='tick'):
         _record_issues(con,binding,job or {},[dict(事件号='status-'+_fp([status,result.get('在途记录号'),
                        result.get('冲突任务'),result.get('原因')]),环节='巡检',类别='异常',代码='CHECK_REQUIRED',
@@ -2298,7 +2393,7 @@ def _capture_error(a,error):
         if not work and getattr(a,'folder',None):
             work=next((p for p in a.folder.resolve().parents if (p/'政策归档目标.json').is_file()),None)
         if not work:return
-        stage={'cycle':'检索' if a.cmd=='cycle' and a.action in ('take','record','release') else '归档','solo':'归档','intake':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
+        stage={'cycle':'检索' if a.cmd=='cycle' and a.action in ('take','record','release','lookup') else '归档','solo':'归档','intake':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
                'auto':{'checkpoint':'断点','bind':'绑定','prepare':'回写','confirm':'回读','scheduled':'定时',
                        'reconcile':'定时','queue':'投递'}.get(a.action,'巡检') if a.cmd=='auto' else '巡检'}.get(a.cmd,'其他')
         reason=str(error) if type(error) is ValueError else type(error).__name__
@@ -5351,6 +5446,30 @@ def _auto_export(root,binding,row):
             '摘要值':hashlib.sha256(p.read_bytes()).hexdigest()}
 
 
+def _auto_cycle_lease(progress,job,now,local_end,client_end):
+    """Conserve renewals on the owner node only. This decision cannot mint a grant."""
+    seconds=now.timestamp()
+    command=(_board_deadline(progress['指令截止'])-now).total_seconds()
+    lease=(_board_deadline(job['期限'])-now).total_seconds()
+    recovery=progress['待核原票']
+    # Reserve one 25-minute segment plus two minutes for confirmation. A new task
+    # head cannot extend the approved collection interval or the real client limit.
+    threshold=1500+120
+    window=local_end-seconds
+    if client_end is not None:
+        window=min(window,client_end-seconds)
+        threshold=min(threshold,int(client_end-seconds)-1)
+    if not recovery:threshold=min(threshold,int(command)-1)
+    stop=''
+    if not progress['有本轮动作']:stop=progress['状态']
+    elif window<=120:stop='有效窗口不足，先收尾'
+    elif not recovery and command<=120:stop='指令余时不足，保留断点并收尾'
+    advice=('本轮不续期' if stop else '等待恢复确认' if lease<=0 else
+            '等待续期确认' if lease<=threshold else '沿用当前任务头')
+    return dict(建议=advice,停止原因=stop,任务余秒=max(0,int(lease)),指令余秒=max(0,int(command)),
+                续期阈值秒=max(0,int(threshold)),待核原票=recovery,允许直接写表=False)
+
+
 def _auto_work(a,binding,rows,state,root,con):
     import secrets
     scope=_auto_scope(binding)
@@ -5509,6 +5628,7 @@ def _auto_work(a,binding,rows,state,root,con):
             if not view['可领取']:return {**summary,'状态':'无分配，结束本轮'}
             return emit(_auto_make(a,binding,view['可领取'][0],'claim'),'等待领取确认')
         job=owned[0]
+        renew_at=3900
         if job['地区']!='统筹':
             try:
                 summary.update(_checkpoint(con,binding,rows,job))
@@ -5518,9 +5638,17 @@ def _auto_work(a,binding,rows,state,root,con):
                     if limits.get('连续采集'):
                         progress=_cycle_window(con,binding,job,Path(summary['批次目录']),order,run,limits,state,begin=True)
                         summary['本轮调度']=progress
-                        if not progress['有本轮动作']:
-                            return {**summary,'状态':progress['状态'],'任务':job}
-                    elif a.action=='tick' and limits.get('批量归档') and not limits['待逐件核对']:
+                        # Recheck after scanning the local batch. Seconds spent reading it
+                        # must not count towards a new authorization or a board renewal.
+                        local_end=epoch+1500 if a.action=='tick' else active[1]
+                        now=_board_time()
+                        epoch=int(now.timestamp())
+                        lease=_auto_cycle_lease(progress,job,now,local_end,client_end)
+                        summary['续期判断']=lease
+                        if lease['停止原因']:
+                            return {**summary,'状态':lease['停止原因'],'任务':job}
+                        renew_at=lease['续期阈值秒']
+                    elif limits.get('批量归档') and not limits['待逐件核对']:
                         return {**summary,'状态':'本清单无待办，核对批量报告，禁止扩采','任务':job}
                     if a.action=='tick' and limits.get('限定政策键'):
                         prior=state['索引头'].get(limits['限定政策键'])
@@ -5535,7 +5663,7 @@ def _auto_work(a,binding,rows,state,root,con):
         if _board_deadline(job['期限'])<=now:
             return emit(_board_recovery(job,binding['节点'],now),'等待恢复确认')
         left=(_board_deadline(job['期限'])-now).total_seconds()
-        if left<=3900:
+        if left<=renew_at:
             # A collector may first see every owner acknowledgement an hour late.
             # Permit one bounded segment on that exact head, never on a pending request.
             head=job['记录号']
@@ -6408,19 +6536,19 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd in ('cycle','intake') and a.action in ('next','take','record','release'):_capture_error(a,e)
+        if a.cmd in ('cycle','intake') and a.action in ('next','take','record','release','lookup'):_capture_error(a,e)
         elif a.cmd not in ('cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
     # The two modules share the same globals in the release artifact.
-    for entry in (_solo_run,_intake_run):
-        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_'))})
+    for entry in (_solo_run,_intake_run,_cyclesearch_run,_cycle_run,_newdoc_prepare):
+        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_'))})
 _local_coordination()
 # bundle:coordination:end
 

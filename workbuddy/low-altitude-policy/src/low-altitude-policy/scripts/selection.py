@@ -27,7 +27,7 @@ def _selection_gaps(folder,scope,gaps,guards):
     return paths,hashes
 
 
-def _selection_scan(folder,job,gaps,*,only=None):
+def _selection_scan(folder,job,gaps,*,only=None,extra=()):
     """Index shared claims first, then check each PDF independently using the team file rules."""
     from collections import defaultdict
     check=_board_check
@@ -45,6 +45,7 @@ def _selection_scan(folder,job,gaps,*,only=None):
     for table in ('文件版本','附件'):
         check(isinstance(data.get(table),list) and all(isinstance(r,dict) for r in data[table]),
               '缺少主件或附件台账，或条目结构不符')
+    if extra:data['文件版本']=data['文件版本']+list(extra)
     gap_paths,gap_sha=_selection_gaps(folder,plan['范围号'],gaps,guards)
     denied_sha,denied_paths=set(),set()
     by_id,by_key,by_sha=defaultdict(list),defaultdict(set),defaultdict(set)

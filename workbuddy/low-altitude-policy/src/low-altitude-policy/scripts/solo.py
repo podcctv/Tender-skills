@@ -176,6 +176,9 @@ def _solo_run(a):
     target=_archive_paths(binding['目标'],obj)[0]
     plan=read(_guard_path(folder/'plan.json'))
     data=read(_guard_path(folder/'results.json'))
+    if batch:
+        supplement=_newdoc_rows(_intake_list(folder,binding,job,order))
+        data['文件版本']=data['文件版本']+supplement
     check(not plan.get('演练') and not data.get('演练'),'演练材料不得进入正式归档')
     rel='logs/solo-source-'+_fp([identity,key,plan['范围号']])+'.json'
     snap_path=file_facts(folder,a.snapshot.as_posix())['路径']

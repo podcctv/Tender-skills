@@ -3,13 +3,15 @@
 
 def _cycle_parser(sub):
     cmds=sub.add_parser('cycle',help='按负责人核定范围跨轮续查、按序消化已核主件').add_subparsers(dest='action',required=True)
-    for action in ('preview','stage','next','report','take','record','release','selftest'):
+    for action in ('preview','stage','next','report','take','record','release','lookup','export','selftest','newtest'):
         p=cmds.add_parser(action,allow_abbrev=False)
-        if action=='selftest':continue
+        if action in ('selftest','newtest'):continue
         for name in ('workspace','sheet','facts','folder','snapshot'):
             p.add_argument('--'+name,type=Path,required=True)
         for name in ('task','head'):p.add_argument('--'+name,required=True)
         if action in ('preview','stage'):
+            p.add_argument('--new-limit',type=int,default=0)
+            p.add_argument('--source-host',action='append',default=[])
             p.add_argument('--version',action='append',default=[])
             g=p.add_mutually_exclusive_group()
             g.add_argument('--group',action='append',default=[])
@@ -20,19 +22,30 @@ def _cycle_parser(sub):
             p.add_argument('--out',type=Path,required=True)
             p.add_argument('--human',action='store_true',required=True)
             p.add_argument('--expect',required=True)
-        if action in ('next','take','record','release'):
+        if action in ('next','take','record','release','lookup'):
             p.add_argument('--run',required=True)
         if action=='next':p.add_argument('--plan',action='store_true')
-        if action=='record':p.add_argument('--record',required=True)
+        if action=='record':
+            p.add_argument('--record',required=True)
+            p.add_argument('--discovery')
+        if action=='lookup':p.add_argument('--candidate',required=True)
+        if action=='export':
+            p.add_argument('--out',type=Path,required=True)
+            p.add_argument('--history',action='store_true')
 
 
 def _cycle_id(m):
-    return 'C1-%d-%d-%d'%(len(m['清单']),len(m['检索组']),m['小时'])
+    prefix='C2-'+str(m['新件上限']) if m['格式']=='cycle-2' else 'C1'
+    return prefix+'-%d-%d-%d'%(len(m['清单']),len(m['检索组']),m['小时'])
 
 
 def _cycle_validate(m,ids):
     check=_board_check
-    check(m['格式']=='cycle-1' and ids==_cycle_id(m),'连续指令字段不符')
+    check(m['格式'] in ('cycle-1','cycle-2') and ids==_cycle_id(m),'连续指令字段不符')
+    if m['格式']=='cycle-2':
+        limits=_newdoc_policy(m['新件上限'],m['来源主机'])
+        check(m['新件上限'] and m['检索组'] and m['来源主机']==limits['来源主机'],'新件归档必须限定来源与检索组')
+    else:check(not {'新件上限','来源主机'} & m.keys(),'旧指令不可扩大归档范围')
     for key,lo,hi in [('小时',1,168),('单轮归档',1,20),('单轮检索',1,20),('总尝试',1,500),('积压上限',0,100)]:
         check(type(m[key]) is int and lo<=m[key]<=hi,f'{key}应为 {lo} 至 {hi} 的整数')
     group=m['检索组']
@@ -56,7 +69,12 @@ def _cycle_predecessor(folder,binding,job,state):
     old=_order_current(state,job)
     if old and old['结果'] in ('连续采集','批量归档'):
         flags=_solo_limit(binding,state,job,folder,old)
-        if flags['待逐件核对']:return '上批尚未核清，请先复验原清单或由负责人另行处置'
+        if flags['待逐件核对']:
+            # Expired unsent items have no transferable authorization. Re-screen them on a new approval.
+            if old['结果']!='连续采集':return '上批尚未核清，请先复验原清单或由负责人另行处置'
+            prev=_intake_list(folder,binding,job,old)
+            if set(_cycle_noted(folder,prev,state,binding)) & set(flags['待逐件核对']):
+                return '原指令有待对账或待复验件，先核实原票'
         if old['结果']=='连续采集':
             prev=_intake_list(folder,binding,job,old)
             if _cycle_open(old,prev,_board_time())[0]:
@@ -105,6 +123,10 @@ def _cycle_stage(a,binding,job,folder,rows,state,base,remote,gaps,scan):
            超限数=len(eligible)-len(chosen),积压上限=a.backlog,单轮归档=a.per_run,检索组=allowed,
            单轮检索=a.search_limit,总尝试=a.max_attempts,小时=a.hours,起始次数=counts,起始快照=marker,
            排除组=skipped,前指令=state.get('指令',{}).get(job['任务号'],{}).get('记录号',''))
+    policy=_newdoc_policy(a.new_limit,a.source_host)
+    if a.new_limit:
+        check(allowed,'新件归档至少须有一个可批准的检索组')
+        m.update(格式='cycle-2',**policy)
     ids=_cycle_id(m)
     _cycle_validate(m,ids)
     seal=_fp(m)
@@ -115,6 +137,7 @@ def _cycle_stage(a,binding,job,folder,rows,state,base,remote,gaps,scan):
                 建议版本=[p['版本号'] for p in chosen],建议检索组=allowed,排除组=skipped,明细=summary,
                 单轮归档=a.per_run,单轮检索=a.search_limit,总尝试=a.max_attempts,小时=a.hours,
                 超限留待下批=m['超限数'])
+    result.update(**policy,允许自动扩围=False)
     if a.action=='preview' or stop:return result
     check(a.expect==seal,'预览清单、范围或限额已变化')
     check(not a.out.resolve().is_relative_to(folder),'管理差量请存入原批次外私有目录')
@@ -126,9 +149,9 @@ def _cycle_stage(a,binding,job,folder,rows,state,base,remote,gaps,scan):
     return {**result,**_order_stage(a,rows,state,job)}
 
 
-def _cycle_noted(folder,m,state):
+def _cycle_noted(folder,m,state,binding=None):
     return [p['版本号'] for p in m['清单'] if _intake_record(p,state) or
-            _unresolved_locator(folder,p['摘要值'])]
+            _unresolved_locator(folder,p['摘要值'],binding)]
 
 
 def _cycle_load(con,order,run,initial=None):
@@ -146,7 +169,7 @@ def _cycle_window(con,binding,job,folder,order,run,flags,state,begin=False):
     m=_intake_list(folder,binding,job,order)
     now=_board_time()
     valid,until=_cycle_open(order,m,now)
-    prior=set(_cycle_noted(folder,m,state))
+    prior=set(_cycle_noted(folder,m,state,binding))
     if m['检索组']:
         blocked={d['编号'] for d in flags.get('历史缺证',[])}
         use=[s for s in m['检索组'] if '检索日志:'+s not in blocked]
@@ -175,11 +198,14 @@ def _cycle_window(con,binding,job,folder,order,run,flags,state,begin=False):
     recover=bool(prior & pending)
     can_upload=bool(valid and sent<m['单轮归档'] and pending-prior)
     can_search=bool(search['下一编号'])
+    margin=(_board_deadline(until)-now).total_seconds()
+    if margin<=120:can_upload=can_search=False
     why=('核对原票或待复验' if recover else '核对授权范围内待办' if can_upload or can_search else
-         '指令已到期，等待负责人复核' if not valid else '本轮达到限额' if pending or used>=m['单轮检索'] else
+         '指令已到期，等待负责人复核' if not valid else '保留指令收尾时间' if margin<=120 else '本轮达到限额' if pending or used>=m['单轮检索'] else
          '等待退避' if search['等待数'] else '检索总次数已达上限' if total>=m['总尝试'] else
          '本轮无可执行项，保持原范围')
-    return dict(状态=why,有本轮动作=recover or can_upload or can_search,指令截止=until,有效期内=valid,
+    return dict(状态=why,待核原票=recover,指令余秒=int(margin),新件上限=m.get('新件上限',0),新件已用=len(m.get('新件',[])),
+                来源主机=m.get('来源主机',[]),有本轮动作=recover or can_upload or can_search,指令截止=until,有效期内=valid,
                 允许新增归档候选=can_upload,本轮已发=sent,单轮归档=m['单轮归档'],本轮已查=used,
                 累计已查=total,总尝试=m['总尝试'],单轮检索=m['单轮检索'],检索调度=search,
                 新增缺证排除组=sorted(set(m['检索组'])-set(use)),仅限核准清单=True)
@@ -204,7 +230,7 @@ def _cycle_dispatch(view,win,left):
         view.update(动作='暂停对账',下一件='')
     elif view['状态'] in ('待复验','核对原票'):
         view['动作']=view['状态']
-    elif left is not None and left<=120:
+    elif (left is not None and left<=120) or (win.get('有效期内',True) and win.get('指令余秒',121)<=120):
         view.update(状态='保留收尾时间',下一件='')
     elif _cycle_prefer_search(win):
         q=win['检索调度']
@@ -218,6 +244,7 @@ def _cycle_dispatch(view,win,left):
 
 def _cycle_run(a):
     if a.action=='selftest':return _cycle_selftest()
+    if a.action=='newtest':return _newdoc_selftest()
     binding=_auto_identity(a,inspect_only=True)
     folder=_evidencecare_path(a.folder,'dir')
     _evidencecare_path(folder/'logs','dir')
@@ -235,19 +262,30 @@ def _cycle_run(a):
     left=_intake_context(a,binding,job,order,rows,folder)
     remote=_intake_remote(folder,a,binding,state,job,rows)
     gaps=_solo_attempts(folder)
-    scan=_selection_scan(folder,job,gaps)
+    m=None if stage else _intake_list(folder,binding,job,order)
+    scan=_newdoc_scan(folder,job,gaps,m or {})
     base=dict(任务号=a.task,任务头=a.head,历史缺证数=len(gaps),实物数=len(remote['实物']),索引数=len(remote['索引']),
               未入索引数=len(remote['未登记']),未决传输数=len(remote['未决']),允许上传=False,允许直接写表=False,
               总表已更改=False,允许自动验收=False,允许提交=False,允许采集=False)
     if stage:return _cycle_stage(a,binding,job,folder,rows,state,base,remote,gaps,scan)
-    m=_intake_list(folder,binding,job,order)
+    if a.action=='export':
+        return {**base,**_newdoc_export(folder,binding,job,order,m,state,remote,scan,rows,a)}
     pins={p['版本号'] for p in m['清单']}
     selected=[x for x in scan if x['版本号'] in pins]
     view=_intake_next(folder,binding,job,order,state,remote,selected,remember=a.action=='next')
     flags=_solo_limit(binding,state,job,folder,order)
     win=_cycle_window(None,binding,job,folder,order,getattr(a,'run',None),flags,state)
     _cycle_dispatch(view,win,None if a.action=='record' else left)
-    if a.action in ('take','record','release'):
+    if (a.action=='record' and not win['有本轮动作'] and win['有效期内'] and
+        win['检索调度']['下一编号'] and view['动作']=='收尾'):
+        view.update(动作='采集',下一编号=win['检索调度']['下一编号'],下一子任务号=win['检索调度']['下一子任务号'])
+    if m['格式']=='cycle-2':
+        details={x['版本号']:x for x in view['明细']}
+        view['新件明细']=[dict(n,归档状态=details[n['版本号']]['状态'],
+                             索引记录号=details[n['版本号']].get('登记号','')) if n['版本号'] else n for n in m['新件明细']]
+        view['新件已复验']=sum(n.get('归档状态')=='已复验' for n in view['新件明细'])
+        view['新件统计']=dict(Counter(n.get('归档状态',n['状态']) for n in view['新件明细']))
+    if a.action in ('take','record','release','lookup'):
         return {**base,**_cyclesearch_run(a,binding,job,order,folder,view)}
     if a.action=='report':
         _,fresh=_intake_screen(folder,binding,[x for x in scan if x['版本号'] not in pins],remote)
