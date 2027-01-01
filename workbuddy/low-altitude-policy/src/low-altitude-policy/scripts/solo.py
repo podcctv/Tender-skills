@@ -65,10 +65,12 @@ def _solo_limit(binding,state,job,folder,command):
     mode=command['结果'] if command else ''
     target=json.loads(command['数据'])['对象'] if command else ''
     result={}
+    if mode=='批量归档':
+        result.update(_intake_limits(binding,state,job,folder,command,gaps))
     if gaps:
         result.update(历史缺证=[{k:d[k] for k in ('编号','记录号','代码')} for d in gaps],
                       历史缺证数=len(gaps),允许提交=False,仅限指定操作=True)
-        if binding['多人协作'] or binding['角色']!='负责人' or mode not in ('优先归档','指定补查'):
+        if binding['多人协作'] or binding['角色']!='负责人' or mode not in ('优先归档','指定补查','批量归档'):
             return {**result,'阻塞':'历史缺证，先保全原件，由负责人明确单件指令'}
     if mode=='指定补查':
         scope=read(_guard_path(folder/'plan.json'))
@@ -90,6 +92,7 @@ def _solo_limit(binding,state,job,folder,command):
 
 
 def _solo_feedback(result,job):
+    if result.get('批量归档'):yield from _intake_feedback(result,job)
     for d in result.get('历史缺证',[]):
         yield dict(事件号='gap-'+_fp([job['任务号'],job['轮次'],d['记录号']]),类别='异常',环节='断点',
                    代码='ATTEMPT_GAP',摘要='历史尝试无可匹配原件，未用于当前认定',
@@ -107,6 +110,7 @@ def _solo_next(state,result):
     if result.get('异常待投递'):return step('回读或投递原异常包')
     if not result.get('允许开工'):return step('按状态处理，禁止新采集')
     if not result.get('批次目录'):return step('核对本轮范围与原批次')
+    if result.get('批量归档'):return step('按固定清单执行 intake next 并逐件复验')
     if result.get('先查编号'):return step('指定补查',result['先查编号'])
     if result.get('先归档编号'):return step('核对指定主件',result['先归档编号'])
     hints=result.get('资料入库',{}).get('待查重编号',[])
@@ -162,7 +166,9 @@ def _solo_run(a):
         check(order['结果']=='优先归档' and json.loads(order['数据'])['对象']==a.version,'与本轮指定操作不一致')
     limits=_solo_limit(binding,state,job,folder,order)
     check(not limits.get('阻塞'),'请先核实历史证据和负责人指令')
-    obj,identity=_solo_doc(folder,job,a.version,limits.get('历史缺证',()))
+    batch=bool(limits.get('批量归档'))
+    if batch:obj,identity,pin=_intake_gate(a,folder,binding,job,order,rows,state)
+    else:obj,identity=_solo_doc(folder,job,a.version,limits.get('历史缺证',()))
     pk=policy_key(identity)
     key=obj['摘要值']
     target=_archive_paths(binding['目标'],obj)[0]
@@ -175,7 +181,7 @@ def _solo_run(a):
     def collab(action,run=None):
         params=argparse.Namespace(folder=folder,workspace=a.workspace,sheet=local.relative_to(folder).as_posix(),
             table_id=table,task=a.task,head=a.head,snapshot=snap_path,candidates=rel,action=action,
-            auto_run=a.run,run=run,key=key,kind='上传',retirement=None,solo=True)
+            auto_run=a.run,run=run,key=key,kind='上传',retirement=None,solo=True,batch_version=a.version)
         return collab_run(params,plan,data)
     _solo_file(folder,rel,dict(范围号=plan['范围号'],候选=[identity]))
     def inspect():
@@ -207,6 +213,10 @@ def _solo_run(a):
         if a.step=='verify':
             check(row and json.loads(row['数据'])['文件']['文件标识']==hits[0]['文件标识']
                   and not result['未入索引'] and not result['上传恢复'],'原件登记或目录对账未闭合，禁止重传')
+            if batch:
+                root,_=_collab_home(readonly=True)
+                check(_issue_owner_proof(root,binding,rows,rows.index(row)),'尚未确认本机写入的整表前缀与原件行')
+                _intake_marker(folder,order,pin,row,confirm=True)
             return dict(base,状态='指定主件已在册且独立回读一致',记录号=row['记录号'],可计本轮新增=False)
         if row:return dict(base,状态='已有同版索引，先复用并核对实物')
         if result['未入索引'] or result['上传恢复']:
@@ -236,8 +246,9 @@ def _solo_run(a):
     check(result.get('状态')=='已核' and result['回执']['文件标识']==hits[0]['文件标识'],'未核销，仅可按原票查证')
     draft={**result['索引草稿'],**result['回执']}
     check(draft['摘要值']==key and draft['远端路径']==target and policy_key(draft)==pk,'索引凭据不符')
+    if batch:_intake_receipt(binding,job,order,a.ticket,draft,install=True)
     _solo_file(folder,'logs/solo-verified-'+_fp([job['记录号'],draft])+'.json',
-               dict(原运行号=a.ticket,原件=draft,任务头=job['记录号']))
+               dict(原运行号=a.ticket,原件=draft,任务头=job['记录号'],**({'批量指令':order['记录号']} if batch else {})))
     rel=_solo_file(folder,'logs/solo-index-'+_fp(draft)+'.json',draft)
     return dict(base,状态='回执已核，待索引回读',索引输入=str(folder/rel),文件标识=draft['文件标识'])
 
@@ -260,6 +271,15 @@ def _solo_guard(con,binding,job,rows,checkpoint,a):
     """Re-check even when a prior tool result claimed the run was ready."""
     state=_board_state(rows,binding['表标识'])
     active=_order_current(state,job)
+    if active and active['结果']=='批量归档':
+        if a.action=='plan' and not getattr(a,'solo',False):return
+        _board_check(getattr(a,'solo',False) and a.action in ('plan','upload','settle'),
+                     '批量指令仅接受依序核准的单件操作')
+        _intake_live(con,binding,job,active,a.auto_run,a.action=='upload')
+        manifest=_intake_list(Path(checkpoint['批次目录']),binding,job,active)
+        _board_check(any(p['版本号']==a.batch_version and p['摘要值']==a.key for p in manifest['清单']),
+                     '不在本轮批量指令内')
+        return
     if getattr(a,'action',None) in ('plan','settle','release','done'):return
     check=_board_check
     check(not _solo_paused(state,job),'负责人已暂停')

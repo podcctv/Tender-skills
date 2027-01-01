@@ -1306,7 +1306,7 @@ def team_candidates(folder, data):
                     continue
                 seen.add(sha)
                 items.append({**ids,**facts,'相对目录':dest,'旧相对目录':legacy,'文件名':name+'_'+sha[:24]+ext,'原文链接':url})
-            except (ValueError,OSError,zipfile.BadZipFile,NotImplementedError) as exc:
+            except (ValueError,OSError,TypeError,zipfile.BadZipFile,NotImplementedError) as exc:
                 skipped.append({**ids,'原因':str(exc) if isinstance(exc,ValueError) else '文件读取或容器检查失败'})
     return items, skipped
 
@@ -2298,7 +2298,7 @@ def _capture_error(a,error):
         if not work and getattr(a,'folder',None):
             work=next((p for p in a.folder.resolve().parents if (p/'政策归档目标.json').is_file()),None)
         if not work:return
-        stage={'solo':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
+        stage={'solo':'归档','intake':'归档','collab':'查重','next':'断点','audit':'审计','team':'归档','plan':'检索',
                'auto':{'checkpoint':'断点','bind':'绑定','prepare':'回写','confirm':'回读','scheduled':'定时',
                        'reconcile':'定时','queue':'投递'}.get(a.action,'巡检') if a.cmd=='auto' else '巡检'}.get(a.cmd,'其他')
         reason=str(error) if type(error) is ValueError else type(error).__name__
@@ -5023,7 +5023,9 @@ def _auto_incoming(a,binding,rows):
                 queued=con.execute('SELECT rowdata FROM issue_outbox WHERE scope=? AND rid=?',(scope,row['记录号'])).fetchone()
                 check(row in rows or queued and row==json.loads(queued[0]),'未找到原异常凭据')
             else:check(row in _auto_pending(con,scope),'无对应本机采集请求')
-        if row not in rows:_auto_move(binding,rows,row,local=True)
+        if row not in rows:
+            _auto_move(binding,rows,row,local=True)
+            if row['类型']=='原件':_intake_before_append(binding,rows,row)
         return row
     check(present(binding.get('收件目录标识')) and a.origin is not None,'未开启多人协作或缺团队回读的文件来源')
     origin=read(_guard_path(a.origin))
@@ -5063,6 +5065,7 @@ def _auto_coordinator(a,binding,rows):
         row=parts[0]
         if a.action=='prepare':
             _dispatch_fresh(rows,row)
+            if row['类型']=='指令' and row['结果']=='批量归档':_intake_approve(binding,rows,row)
             if row['类型']=='迁移':
                 _board_check(a.table_id in (None,binding['表标识']),'表标识与绑定不符')
                 a.table_id=binding['表标识']
@@ -5383,6 +5386,10 @@ def _auto_work(a,binding,rows,state,root,con):
                     queue=read(_guard_path(folder/'续查'/'待办队列.json'))
                     remaining=sum(t.get('地区',job['地区'])==job['地区'] for t in queue['可执行'])
                 except (ValueError,TypeError,OSError,KeyError,AttributeError):break
+                active_order=_order_current(state,job)
+                if active_order and active_order['结果']=='批量归档':
+                    flags=_solo_limit(binding,state,job,folder,active_order)
+                    remaining=len(flags['待逐件核对'])
                 if remaining and a.pause_reason in (None,'','窗口不足') and not clock['窗口不足']:
                     return {'状态':'仍有可执行项，先续查或说明暂停原因','运行号':a.run,
                             '已结束':False,'允许开工':False,'本区可执行数':remaining,'总表已更改':False,'窗口核对':clock}
@@ -5497,6 +5504,8 @@ def _auto_work(a,binding,rows,state,root,con):
                 if summary.get('批次目录') and summary.get('快照号'):
                     limits=_solo_limit(binding,state,job,Path(summary['批次目录']),order)
                     summary.update(limits)
+                    if a.action=='tick' and limits.get('批量归档') and not limits['待逐件核对']:
+                        return {**summary,'状态':'本清单无待办，核对批量报告，禁止扩采','任务':job}
                     if a.action=='tick' and limits.get('限定政策键'):
                         prior=state['索引头'].get(limits['限定政策键'])
                         if prior and json.loads(prior['数据'])['文件']['摘要值']==limits['限定原件摘要']:
@@ -5505,6 +5514,8 @@ def _auto_work(a,binding,rows,state,root,con):
                         return {**summary,'状态':limits['阻塞'],'任务':job}
             except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
                 return {**summary,'状态':'断点异常，保留原件并暂停本任务','原因':str(exc)}
+        if order and order['结果']=='批量归档' and not summary.get('批量归档'):
+            return {**summary,'状态':'原批次或清单待核，禁止开始','任务':job}
         if _board_deadline(job['期限'])<=now:
             return emit(_board_recovery(job,binding['节点'],now),'等待恢复确认')
         left=(_board_deadline(job['期限'])-now).total_seconds()
@@ -5537,10 +5548,15 @@ def _auto_work(a,binding,rows,state,root,con):
     if job['地区']!='统筹' and a.event!='renew':
         checkpoint=_checkpoint(con,binding,rows,job)
         _board_check(checkpoint['断点状态']!='待核旧批次','须先核验并绑定历史进度')
+        if order and order['结果']=='批量归档':
+            _board_check(checkpoint.get('批次目录') and checkpoint.get('快照号'),'没有有效断点')
+            _intake_live(con,binding,job,order,a.run)
         if '批次目录' in checkpoint and checkpoint.get('快照号'):
             folder=Path(checkpoint['批次目录'])
             limits=_solo_limit(binding,state,job,folder,order)
-            if limits.get('历史缺证数') and a.event!='block':
+            if limits.get('批量归档'):
+                _intake_index(folder,binding,job,order,a,limits)
+            elif limits.get('历史缺证数') and a.event!='block':
                 _board_check(not limits.get('阻塞'),'历史缺证，须先复核，禁止提交')
                 _solo_index_proof(folder,job,a,limits)
         if a.event in ('submit','block') and '批次目录' in checkpoint:
@@ -6302,6 +6318,7 @@ def main():
     _radar_parser(sub)
     _order_parser(sub)
     _solo_parser(sub)
+    _intake_parser(sub)
     ui=sub.add_parser('offline-ui',help='使用已验证的内置 Chromium 离线核验本机报告')
     for arg in ('html','node','core','chromium'):
         ui.add_argument('--'+arg,type=Path,required=arg=='html')
@@ -6340,6 +6357,7 @@ def main():
         elif a.cmd=='transfer':info=_transfer_run(a)
         elif a.cmd=='order':info=_order_run(a)
         elif a.cmd=='solo':info=_solo_run(a)
+        elif a.cmd=='intake':info=_intake_run(a)
         elif a.cmd=='offline-ui':
             info=_offline_ui(a)
             if info['状态']!='通过':code=3
@@ -6370,15 +6388,18 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
+        if a.cmd=='intake' and a.action=='next':_capture_error(a,e)
+        elif a.cmd not in ('intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('order','_order_'),('solo','_solo_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake','_intake_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
+    # The two modules share the same globals in the release artifact.
+    _solo_run.__globals__.update({k:v for k,v in globals().items() if k.startswith('_intake_')})
 _local_coordination()
 # bundle:coordination:end
 

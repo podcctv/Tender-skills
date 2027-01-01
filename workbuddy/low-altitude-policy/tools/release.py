@@ -25,8 +25,10 @@ def packaged_sources():
     # assets and the CLI at build time without eval, runtime extraction or new dependencies.
     additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
     additions.update({'scripts/pagecheck.py','references/pagecheck.md'})
-    modules=('territory','evidencecare','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','depot','stability','clientmap','efficiency','operations','health','notice','tracking','feedback','transfer','renewal','govproc','radar','collectview','collect','fetchpublic','order','solo')
-    additions.update({'scripts/'+n+'.py' for n in modules}|{'references/'+n+'.md' for n in modules})
+    modules=('territory','evidencecare','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','depot','stability','clientmap','efficiency','operations','health','notice','tracking','feedback','transfer','renewal','govproc','radar','collectview','collect','fetchpublic','selection','order','solo','intake')
+    # The candidate filter is internal. Its user-facing instructions are in intake.md.
+    guides=tuple(n for n in modules if n!='selection')
+    additions.update({'scripts/'+n+'.py' for n in modules}|{'references/'+n+'.md' for n in guides})
     names={p.relative_to(SRC).as_posix() for p in u.tree_paths(SRC) if p.is_file()}
     u.require(names==u.PUBLIC|additions,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')
     docs={name:u.normalized((SRC/name).read_bytes()) for name in sorted(names)}
@@ -50,7 +52,7 @@ def packaged_sources():
     # Reuse the reviewed scanner, with no CLI side effects when loaded as a function.
     scanner=page_source.split('if Path(__file__).name')[0]+page_source[page_source.index('PC_FILE ='):page_source.index('def pc_read(')]
     batch=insert(batch,'feedbackscan',scanner+'\nreturn pc_scan\n','    ')
-    for n in modules:docs['references/batch.md']+=b'\n'+docs.pop('references/'+n+'.md')
+    for n in guides:docs['references/batch.md']+=b'\n'+docs.pop('references/'+n+'.md')
     compile(batch,'scripts/batch.py','exec')
     docs['scripts/batch.py']=batch.encode()
     docs['references/batch.md']+=b'\n'+docs.pop('references/opportunity.md')

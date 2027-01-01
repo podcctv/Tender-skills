@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.18.0
+
+The owner can approve a fixed list of independent PDF documents on one device. WorkBuddy checks the shared inventory, isolates local eligibility failures and verifies each upload by downloading its bytes and confirming its index row before proceeding. An uncertain transfer stops the queue for reconciliation. Upgrade every reader of the board before issuing the first batch instruction. Run `python -IB scripts/batch.py intake selftest` to check the offline candidate filter.
+
 ## Release 1.17.1
 
 Validate Windows file handles and paths without conflating their metadata timestamps. Trace individual attempts, distinguish replayable bytes from candidate previews, and attach new recording errors only to a verified active assignment.

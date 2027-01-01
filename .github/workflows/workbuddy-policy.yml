@@ -45,7 +45,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python.FullName -I -B -X utf8 (Join-Path $target 'low-altitude-policy/scripts/batch.py') evidencecare selftest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($test in 'test_windows_evidence.py','test_attempt_trace.py') {
+          & $python.FullName -I -B -X utf8 (Join-Path $target 'low-altitude-policy/scripts/batch.py') intake selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'w'
+          New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+          $env:TMP = $env:TEMP
+          foreach ($test in 'test_windows_evidence.py','test_attempt_trace.py','test_selection.py','test_intake_flow.py','test_intake_fences.py') {
             & $python.FullName -I -B -X utf8 -m unittest discover -s tests -p $test -v
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

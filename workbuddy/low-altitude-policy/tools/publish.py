@@ -199,6 +199,17 @@ def package_info():
             ensure(expected[key] == (stage / key).read_bytes(),
                    "发布 ZIP 与源码不符 " + key)
         u.smoke(stage)
+        # Exercise the embedded CLI after extraction, independently of the source tree.
+        home = Path(tmp) / "profile"
+        home.mkdir()
+        test = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8",
+                               str(stage / "scripts/batch.py"), "intake", "selftest"],
+                              cwd=home, env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        ensure(test.returncode == 0, "发行包批量归档自检失败")
+        result = json.loads(test.stdout)
+        ensure(result.get("离线通过") is True and result.get("虚构演练") is True,
+               "发行包批量归档自检结果不符")
     block = (ROOT / "README.md").read_text(encoding="utf-8").split("<!-- release:start -->")[-1]
     block = block.split("<!-- release:end -->")[0]
     ensure(all(meta[k] in block for k in ("version", "sha256", "updater_sha256")), "安装说明与发行清单不符")
