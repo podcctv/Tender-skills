@@ -243,6 +243,8 @@ python -I -B scripts/batch.py board index --sheet S --table-id T --task A --head
 
 ## 六、首次接入与本地自动协作
 
+**1.15.0 实采复盘**　正式采集按文末“真实采集与自动复盘”执行。查重后用 collect fetch 或获准浏览器取数，核对 collect stage 草稿和业务表后登记断点。下一轮核对采集复盘、反馈已加载和历史详情缺口。禁止用演练替代真实采集。
+
 **1.14.0 自动续查**　保留原计划和提示词。每轮先读文末“无人值守巡检与异常补偿”。按授权使用客户端实测值，原始导出可交 clientmap convert 适配，不能用预期值填充。先核在途与权限，再按窗口核对和建议先查分段执行，记录首尾断点。已有重复和停滞优先换有效入口，遇证据错误先 evidencecare inspect。收尾后有原异常包时按条件 auto sweep，禁止重复结束。负责人可在静止时用 health show 生成私有看板。
 
 **单行回写顺序**　沿用既有计划和唯一负责人，不改提示词。先读文末“负责人单行写表复核”“巡检稳定性与本机报告”。正常开工用本次预检原输出 `auto tick --preflight P0`。每行先用 `rowcheck locate --sheet S --step prepare` 辅助定位，独立实测 X。取得当次 prepare 原输出 G 后，发送前须用 `rowcheck payload --workspace W --sheet S --facts F --grant G --window X` 复核原件。若失败，停止发送并按在途流程核对。仅使用原许可一次。整表回读后用原 P 或 D 确认。核实“整表前缀已核”和“尾行18列已核”。如需独立复验，本机发起的原包可直接用 `board verify --table-id I --sheet N --workspace W --facts F2 --packet P`，原管理差量沿用 `--delta D`。禁止手工拼表头。成功结束后读取运行报告，禁止反复调用 finish 冲队列。保留旧记录，已确认的本人异常原包按绑定自动核销。连续限流查实际计划与运行记录，禁止修改计划或绕开限制。

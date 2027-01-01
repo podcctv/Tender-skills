@@ -25,7 +25,7 @@ def packaged_sources():
     # assets and the CLI at build time without eval, runtime extraction or new dependencies.
     additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
     additions.update({'scripts/pagecheck.py','references/pagecheck.md'})
-    modules=('territory','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','operations','health')
+    modules=('territory','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','operations','health','notice','tracking','feedback','collectview','collect','fetchpublic')
     additions.update({'scripts/'+n+'.py' for n in modules}|{'references/'+n+'.md' for n in modules})
     names={p.relative_to(SRC).as_posix() for p in u.tree_paths(SRC) if p.is_file()}
     u.require(names==u.PUBLIC|additions,'发布源含多余的本地资料或缺文件，请仅在干净源码中构建')
@@ -44,8 +44,12 @@ def packaged_sources():
     batch=insert(docs['scripts/batch.py'].decode(),'data',
                  '_catalog_assets = '+repr(assets)+'\ndef _catalog_text(name):return _catalog_assets[name]')
     batch=insert(batch,'opportunity',docs.pop('scripts/opportunity.py').decode(),'        ')
-    batch=insert(batch,'pagecheck',docs.pop('scripts/pagecheck.py').decode(),'        ')
+    page_source=docs.pop('scripts/pagecheck.py').decode()
+    batch=insert(batch,'pagecheck',page_source,'        ')
     batch=insert(batch,'coordination','\n\n'.join(docs.pop('scripts/'+n+'.py').decode() for n in modules))
+    # Reuse the reviewed scanner, with no CLI side effects when loaded as a function.
+    scanner=page_source.split('if Path(__file__).name')[0]+page_source[page_source.index('PC_FILE ='):page_source.index('def pc_read(')]
+    batch=insert(batch,'feedbackscan',scanner+'\nreturn pc_scan\n','    ')
     for n in modules:docs['references/batch.md']+=b'\n'+docs.pop('references/'+n+'.md')
     compile(batch,'scripts/batch.py','exec')
     docs['scripts/batch.py']=batch.encode()

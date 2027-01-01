@@ -5,7 +5,7 @@ display_name_en: Low-Altitude Economy Policy Research
 description: "中国低空经济、无人机、政务航空、一网统飞等政策的检索、原文和附件补查、效力与历史版本核对、上下位文件追踪、奖补申报、区县覆盖和增量复检。适用于查地方政策、查依据、核验浙江政策资料包、复验本地清单或从条款梳理售前线索。每次联网政策任务仅从 Gitee 检查并更新技能，离线或指定跳过更新时除外。支持目标模式连续补查、断点续查和优先查 WorkBuddy 团队资料、通过单张在线 CSV 发任务、领取、分区补抓、网页无损归档、人工验收和退回，支持浏览器附件复核、栏目完整性对账、场景需求与连续快照分析、全国商机发现、售前优先级评估及省市县逐级下钻、全国任务拆分、政策资金与预算、采购意向、招标、中标、合同穿透分析、按缺口补发、检索导航反馈排序和旧目录体检。可首次自动绑定、设置本地半小时巡检或经授权按小时巡检、由负责人兼采集或成员单独采集。可单独检查、更新或回退技能。单纯查中标、制作营销方案或联系人表时不触发。"
 description_zh: "每次联网任务先检查并自动更新技能。按国家、省、市、县追查正式文本和附件，分清规划、执行与采购，给出条款依据、缺口及复查方法。"
 description_en: "Trace official Chinese drone policies, verify versions and attachments, and separate policy evidence from procurement leads."
-version: "1.14.0"
+version: "1.15.0"
 author: "podcctv"
 examples_zh:
   - "用已有低空政策和采购批次生成全国商机全景工作台，下钻到绍兴市上虞区，列出优先复核标包。"
@@ -69,6 +69,8 @@ python -I -B "<本技能安装目录>/scripts/update_skill.py" preflight
 ### 协作任务的第一步
 
 用户指定团队资料或工作空间已有有效团队授权时，先读 @references/batch.md 第六节，再按第四、五节核对原件与任务。初次接入用负责人私下指定的团队位置和初始化记录号锁定唯一在线 CSV。用户授权配置自动化时按第六节用 `auto plan`、`auto reconcile` 和 `auto scheduled` 检查原有计划并核对客户端回读。默认原生半小时。已知分钟级被拒时不再重试。获准且客户端能固定分钟时可用 staggered 整点和半点错峰，否则获准按小时运行的负责人或采集端直接用 hourly 建立或复用唯一每小时计划，报告真实 60 分钟。计划配置成功和定时运行成功分别取证。已调度的巡检直接执行 `auto tick`，不再创建计划。没有定时能力时报告未启用。
+
+真实采集先读 @references/batch.md 中“真实采集与自动复盘”。在授权范围内先查重，再按公开清单取证或使用获准浏览器。用 collect stage 核对实际尝试后登记断点，让原巡检自动读取反馈。采购配对、列表遗漏和未见变更留待追查，不能据此标全量完成。独立旁查用 collect review。
 
 无人值守按第六节执行。使用 clientmap 核对真实导出，按剩余窗口、已核断点、停滞和异常补偿建议依次续做，保留收尾时间。证据缺失先 evidencecare inspect。只用 sweep 对账收尾原包，不重复 finish。负责人用 health show 区分团队状态与本机采集效率。
 

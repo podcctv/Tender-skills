@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.15.0
+
+[Collection and review](src/low-altitude-policy/references/collect.md) connect verified local captures to the existing patrol. Public GET requests require an explicit plan. Route feedback is scoped to the assignment. The Shaoxing municipal group adapter matches single-source notices with single-lot awards, distinguishes discounts from prices, and retains earlier evidence when a page changes or disappears. The private review page and CSV files are advisory. Run python -IB scripts/batch.py collect selftest offline.
+
 ## Release 1.14.0
 
 [Unattended runs](src/low-altitude-policy/references/operations.md) track separate lease and client deadlines, prioritize work after a blocked attempt and reconcile original incident packets after close. Client exports can be normalized locally. Evidence diagnostics keep verified recovery copies separate. The [owner dashboard](src/low-altitude-policy/references/health.md) distinguishes shared tasks from local checkpoint changes. Try `python -IB scripts/batch.py health demo --out health-demo` in the installed skill.

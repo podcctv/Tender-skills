@@ -727,6 +727,7 @@ def next_batch(folder,plan,rows,report,record=None,limit=8):
         for entry in feed['记录']:
             key=entry['编号']
             if key not in jobs:raise ValueError('仅为尚未解决的待办记录尝试 '+str(key))
+            if entry.get('结果')=='响应待核':raise ValueError('请先核对响应，再按实情把结果、原因和下一步写入尝试副本')
             if (entry.get('结果') not in ('进展','无新增','受阻') or not validurl(entry.get('网址'))
                 or not all(present(entry.get(f)) for f in ('方法','原因','下一步','证据'))):
                 raise ValueError('尝试记录须有真实网址、方法、结果、原因、下一步、证据')
@@ -734,6 +735,7 @@ def next_batch(folder,plan,rows,report,record=None,limit=8):
             if missing and entry.get('子任务号') not in missing:
                 raise ValueError('尝试记录须指向本任务的未核子任务号')
             proof=file_facts(folder,entry['证据'])
+            if '采集类型' in entry or '采集摘要' in entry:_collect_check_attempt(folder,plan,entry,proof)
             item={**entry,'摘要值':proof['摘要值'],'依据号':jobs[key]['依据号']}
             item['记录号']=digest(item)
             visits=history.setdefault(key,[])
@@ -2168,7 +2170,8 @@ def _issue_sync(a,binding,rows,state,root,con,result):
         _board_check(job and a.head==job['记录号'],'异常须与本机任务头一致')
         result['新增异常数']=_record_issues(con,binding,job,_issue_inputs(a.data),known)
     elif job and result.get('批次目录') and a.action in ('checkpoint','tick','resume'):
-        _record_issues(con,binding,job,_checkpoint_issues(Path(result['批次目录']),job),known,checkpoint=True)
+        logs=itertools.chain(_checkpoint_issues(Path(result['批次目录']),job),_collect_incidents(result))
+        _record_issues(con,binding,job,logs,known,checkpoint=True)
     status=result.get('状态','')
     if a.action=='finish' and result.get('已结束') is False:
         _record_issues(con,binding,job or {},[dict(事件号='stop-'+a.run,环节='巡检',类别='异常',代码='EARLY_FINISH',
@@ -5528,8 +5531,14 @@ def auto_run(a):
                             lines=read(_guard_path(Path(result['批次目录'])/'plan.json'))['地区与检索组']
                             groups=[x['检索组'] for x in lines if x['地区']==job['地区']] or groups
                         result['检索导航']=_guide_plan(state,job['地区'],groups)
-                        if getattr(a,'feedback',None):
-                            result['检索导航']=_learn_apply(result['检索导航'],state,a.feedback)
+                        automatic=None
+                        inputs=list(getattr(a,'feedback',None) or [])
+                        if a.action in ('tick','resume','checkpoint') and result.get('批次目录') and result.get('快照号'):
+                            automatic=_collect_patrol(a.action,root,binding,job,result)
+                            if automatic:inputs.append(automatic)
+                        if inputs:
+                            result['检索导航']=_learn_apply(result['检索导航'],state,inputs)
+                            if result.get('采集复盘'):result['采集复盘']['反馈已加载']=bool(automatic)
                     except (ValueError,TypeError,AttributeError,KeyError,OSError,RecursionError):
                         result['导航提醒']='未生成检索路线，按原计划逐项核查并记录异常'
             if result.get('批次目录') and a.action in ('tick','resume','checkpoint'):
@@ -5966,6 +5975,7 @@ def main():
     _evidencecare_parser(sub)
     _efficiency_parser(sub)
     _health_parser(sub)
+    _collect_parser(sub)
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -5998,6 +6008,7 @@ def main():
         elif a.cmd=='evidencecare':info=_evidencecare_run(a)
         elif a.cmd=='efficiency':info=_efficiency_run(a)
         elif a.cmd=='health':info=_health_run(a)
+        elif a.cmd=='collect':info=_fetchpublic_run(a) if a.action=='fetch' else _collect_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
         elif a.cmd=='shelf':info=_shelf_run(a)
         elif a.cmd=='guide':info=_guide_run(a)
@@ -6023,13 +6034,13 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health'):_capture_error(a,e)
+        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_'),('clientmap','_clientmap_'),('evidencecare','_evidencecare_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_')]:
+    for name,prefix in [('territory','_territory_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('stability','_stable_'),('clientmap','_clientmap_'),('evidencecare','_evidencecare_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
 _local_coordination()
