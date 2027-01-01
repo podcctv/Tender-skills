@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.17.1
+
+Validate Windows file handles and paths without conflating their metadata timestamps. Trace individual attempts, distinguish replayable bytes from candidate previews, and attach new recording errors only to a verified active assignment.
+
 ## Release 1.17.0
 
 Run a single-owner pilot using [typed instructions](src/low-altitude-policy/references/order.md), immutable attempt copies and [verified PDF intake](src/low-altitude-policy/references/solo.md). Upgrade every reader before writing the first instruction. WorkBuddy performs remote operations. Missing historical evidence stays open and blocks batch acceptance.

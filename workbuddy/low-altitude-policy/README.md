@@ -13,6 +13,10 @@
 
 ## 功能特性
 
+### 1.17.1 Windows 证据留存修复
+
+[历史证据核验](src/low-altitude-policy/references/evidencecare.md)修复了 Windows 下不同时间戳来源造成的替换误报。新增按尝试记录号核对原件和留存件、区分预览和实际可回放数。新登记失败在本机任务归属可证时自动关联原任务，不能修改历史记录。
+
 ### 1.17.0 负责人单机试运行
 
 负责人在 WorkBuddy 用[总表指令](src/low-altitude-policy/references/order.md)暂停、恢复常规、安排单件归档或指定补查。先升级所有读表端。按[尝试保全](src/low-altitude-policy/references/evidencecare.md)保存可回放原件，缺证继续留账。[单机归档](src/low-altitude-policy/references/solo.md)逐件查重、许可、回读和登记。需要 WorkBuddy 执行实际资料库操作。多人联机和现场无人值守须另行验证。
@@ -118,25 +122,25 @@
 在 WorkBuddy 新建本地任务，选择技能目录以外的工作文件夹，复制下方整段提示词。电脑需有 Python 3.10 或更高版本，无需安装第三方依赖或登录 Gitee。
 
 <!-- release:start -->
-[下载 1.17.0 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.17.0.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
+[下载 1.17.1 技能包](https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/low-altitude-policy-1.17.1.zip) · [版本清单](https://gitee.com/Flanker/low-altitude-policy/raw/main/release.json) · [更新器源码](src/low-altitude-policy/scripts/update_skill.py)
 
 ```text
-请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.17.0。
+请为当前用户安装或升级 WorkBuddy 个人技能 low-altitude-policy 到 1.17.1。
 只从 Gitee 获取安装器和技能包。不要运行旧版更新器，不要上传本地数据或索取凭据。
 
 1. 在技能目录外新建临时目录，通过 HTTPS GET 读取
-https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.17.0.py?ref=main
-确认响应是文件，path 为 dist/install-1.17.0.py，encoding 为 base64。
-严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.17.0.py。
+https://gitee.com/api/v5/repos/Flanker/low-altitude-policy/contents/dist/install-1.17.1.py?ref=main
+确认响应是文件，path 为 dist/install-1.17.1.py，encoding 为 base64。
+严格解码 content，核对字节数与 size 一致，按原始字节保存为 install-1.17.1.py。
 仅在接口连接失败或服务不可用时，才改用同一文件的 Raw 地址
-https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.17.0.py
+https://gitee.com/Flanker/low-altitude-policy/raw/main/dist/install-1.17.1.py
 只允许 Raw 地址一次 HTTPS 302 跳转到 raw.giteeusercontent.com，路径不变且查询参数仅含 signature。
 全程校验证书，不输出签名链接。
 
 2. 计算安装器文件的 SHA-256，必须等于
 bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b
 校验通过后，在临时目录用 Python 3.10+ 执行以下命令，限定技能包的 SHA-256。
-python -I -B install-1.17.0.py update --sha256 b9e8bb09ebe9c47061548f6749b2b86bf1d66baae81fd691499e80e512430d0a
+python -I -B install-1.17.1.py update --sha256 f50693fc10eb708cd73f833f30c8e6525644b987374541cdfa39242087f30c2d
 
 3. 安装成功后，将下列路径展开为当前用户的绝对路径，再执行
 python -I -B "~/.workbuddy/skills/low-altitude-policy/scripts/update_skill.py" status

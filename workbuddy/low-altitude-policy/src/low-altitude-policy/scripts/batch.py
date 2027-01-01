@@ -2167,6 +2167,11 @@ def _issue_sync(a,binding,rows,state,root,con,result):
     if job and (job['执行端']!=who or job['状态']!='执行中'):job=None
     if job:
         con.execute('INSERT OR REPLACE INTO issue_context VALUES(?,?)',(scope,json.dumps(job,ensure_ascii=False)))
+    if job and a.action in ('tick','resume') and result.get('允许开工') is True:
+        # Bind inferred error reports to the exact local grant and its known ledger, never the last job alone.
+        con.execute('CREATE TABLE IF NOT EXISTS issue_grants(scope TEXT PRIMARY KEY,lease TEXT,head TEXT,seen TEXT)')
+        con.execute('INSERT OR REPLACE INTO issue_grants VALUES(?,?,?,?)',
+                    (scope,result['运行号'],job['记录号'],_fp(sorted(row['记录号'] for row in rows))))
     if a.action=='issue':
         _board_check(job and a.head==job['记录号'],'异常须与本机任务头一致')
         result['新增异常数']=_record_issues(con,binding,job,_issue_inputs(a.data),known)
@@ -2223,7 +2228,35 @@ def _issue_sync(a,binding,rows,state,root,con,result):
     return result
 
 
-def _offline_issue(work,inputs,task=None,head=None,*,cli_source=None):
+def _issue_attempt_owner(con,root,ident,folder):
+    """Resolve a next --record failure to one registered batch under a live grant. No write permission."""
+    scope=_auto_scope(ident)
+    now=_board_time()
+    hits=con.execute('SELECT r.lease,c.job,g.head,t.seen FROM runs r '
+                     'JOIN grants g ON (r.scope=g.scope AND r.lease=g.lease) '
+                     'JOIN issue_context c ON r.scope=c.scope '
+                     'JOIN issue_grants t ON (r.scope=t.scope AND r.lease=t.lease AND g.head=t.head) '
+                     'WHERE r.scope=? AND r.until_at>?',(scope,now.timestamp())).fetchall()
+    if len(hits)!=1 or _auto_pending(con,scope):return {}
+    run,raw,head,seen=hits[0]
+    job=json.loads(raw)
+    if (job['记录号']!=head or job!=_board_event(**{**job,'记录号':''}) or job['状态']!='执行中'
+            or job['执行端']!=ident['成员名'] or job['地区']=='统筹'
+            or not _board_deadline(job['时间'])<=now<_board_deadline(job['期限'])):return {}
+    if any(end is not None and end<=now.timestamp() for end in
+           (_ops_limit(con,scope,run),_segment_end(con,scope,run,head))):return {}
+    path=_batch_path(Path(ident['工作空间']),folder.absolute())
+    slot=_fp([scope,job['任务号'],job['轮次']])
+    registered=con.execute('SELECT slot,scope FROM checkpoints WHERE path=?',(path,)).fetchall()
+    if registered!=[(slot,_evidencecare_scope(folder))]:return {}
+    if ident['角色']=='负责人' and writer_pending(ident):return {}
+    # Any later observed board change (including pause/reassignment) requires another resume.
+    known=_checkup_db(root,'boards.sqlite3',lambda db:[r[0] for r in db.execute(
+        'SELECT rid FROM known WHERE tab=?',(_fp(ident['表标识']),))])
+    return job if head in known and seen==_fp(sorted(known)) else {}
+
+
+def _offline_issue(work,inputs,task=None,head=None,*,cli_source=None,attempt_folder=None):
     """Local-only fallback during transport outages. Export requires a fresh authenticated read."""
     from contextlib import closing
     root,node=_collab_home()
@@ -2238,6 +2271,11 @@ def _offline_issue(work,inputs,task=None,head=None,*,cli_source=None):
             job=json.loads(last[0])
             _board_check(job['记录号']==head and job['任务号']==task and job['执行端']==ident['成员名'],
                          '历史任务不符，不得代报')
+        elif attempt_folder is not None:
+            import sqlite3
+            try:job=_issue_attempt_owner(con,root,ident,attempt_folder)
+            except (ValueError,TypeError,KeyError,OSError,AttributeError,OverflowError,RecursionError,sqlite3.Error):
+                job={}  # Preserve the failure as unscoped when its owning context is unavailable.
         cli=None
         if cli_source is not None and len(inputs)==1:
             now=_board_time()
@@ -2272,7 +2310,8 @@ def _capture_error(a,error):
         # Distinguish two errors reduced to the same public label. Neither the private text
         # nor this standalone digest enters the journal, packet or report.
         source=(getattr(a,'run',None) or '',hashlib.sha256(str(error).encode('utf-8','backslashreplace')).hexdigest())
-        try:_offline_issue(work,[msg],getattr(a,'task',None),getattr(a,'head',None),cli_source=source)
+        attempt=a.folder if a.cmd=='next' and getattr(a,'record',None) else None
+        try:_offline_issue(work,[msg],getattr(a,'task',None),getattr(a,'head',None),cli_source=source,attempt_folder=attempt)
         except (ValueError,KeyError):_offline_issue(work,[msg])
     except Exception:
         print('本次异常未能自动留存，请记录脱敏摘要后补报',file=sys.stderr)

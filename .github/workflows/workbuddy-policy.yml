@@ -13,7 +13,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  windows-evidence:
+    if: github.repository == 'podcctv/Tender-skills' && github.ref == 'refs/heads/workbuddy-low-altitude-policy'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the public skill at the triggering commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git -c core.autocrlf=false fetch --no-tags --depth=1 https://github.com/podcctv/Tender-skills.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -c core.autocrlf=false checkout --quiet FETCH_HEAD -- workbuddy/low-altitude-policy
+      - name: Exercise the release and the evidence journal on Windows with Python 3.13
+        shell: pwsh
+        working-directory: workbuddy/low-altitude-policy
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-ChildItem "$env:RUNNER_TOOL_CACHE\Python\3.13.*\x64\python.exe" -File | Select-Object -First 1
+          if (!$python) { throw 'Python 3.13 x64 is missing' }
+          & $python.FullName -I -B -X utf8 -c "import os,sys; print(sys.version); assert os.name == 'nt' and sys.version_info[:2] == (3,13)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $meta = Get-Content -LiteralPath release.json -Raw | ConvertFrom-Json
+          $zip = "dist/low-altitude-policy-$($meta.version).zip"
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $meta.sha256) { throw 'Archive changed' }
+          $target = Join-Path $env:RUNNER_TEMP 'release-check'
+          & $python.FullName -I -B -X utf8 -m zipfile -e $zip $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python.FullName -I -B -X utf8 (Join-Path $target 'low-altitude-policy/scripts/batch.py') evidencecare selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($test in 'test_windows_evidence.py','test_attempt_trace.py') {
+            & $python.FullName -I -B -X utf8 -m unittest discover -s tests -p $test -v
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
   policy:
+    needs: windows-evidence
     if: github.repository == 'podcctv/Tender-skills' && github.ref == 'refs/heads/workbuddy-low-altitude-policy'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
