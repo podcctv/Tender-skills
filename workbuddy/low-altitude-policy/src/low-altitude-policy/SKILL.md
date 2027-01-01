@@ -5,7 +5,7 @@ display_name_en: Low-Altitude Economy Policy Research
 description: "中国低空经济、无人机、政务航空、一网统飞等政策的检索、原文和附件补查、效力与历史版本核对、上下位文件追踪、奖补申报、区县覆盖和增量复检。适用于查地方政策、查依据、核验浙江政策资料包、复验本地清单或从条款梳理售前线索。每次联网政策任务仅从 Gitee 检查并更新技能，离线或指定跳过更新时除外。支持目标模式连续补查、断点续查和优先查 WorkBuddy 团队资料、通过单张在线 CSV 发任务、领取、分区补抓、网页无损归档、人工验收和退回，支持浏览器附件复核、栏目完整性对账、场景需求与连续快照分析、全国商机发现、售前优先级评估及省市县逐级下钻、全国任务拆分、政策资金与预算、采购意向、招标、中标、合同穿透分析、按缺口补发、检索导航反馈排序和旧目录体检。可首次自动绑定、设置本地半小时巡检或经授权按小时巡检、由负责人兼采集或成员单独采集。可单独检查、更新或回退技能。单纯查中标、制作营销方案或联系人表时不触发。"
 description_zh: "每次联网任务先检查并自动更新技能。按国家、省、市、县追查正式文本和附件，分清规划、执行与采购，给出条款依据、缺口及复查方法。"
 description_en: "Trace official Chinese drone policies, verify versions and attachments, and separate policy evidence from procurement leads."
-version: "1.16.0"
+version: "1.16.1"
 author: "podcctv"
 examples_zh:
   - "用已有低空政策和采购批次生成全国商机全景工作台，下钻到绍兴市上虞区，列出优先复核标包。"
@@ -35,6 +35,10 @@ python -I -B "<本技能安装目录>/scripts/update_skill.py" preflight
 ## 本次任务流程
 
 直接交付用户要求的范围。单件解读用简表，地区批量任务留存台账，离线自检只运行本包的案例。分开标明历史线索、本轮实际证据和待验证假设。选定段落相同只说明指定范围一致。涉及本件文号、引用文号和废止对象时，先写明所审文件，再逐项核对。
+
+### Windows 本机 HTML 离线核验
+
+核对本技能产出的 HTML 时，先读 @references/batch.md 第六节“Windows 本机 HTML 离线核验”。只用 `scripts/batch.py offline-ui` 指定已核实的本地 Node、`playwright-core` 和内置 Chromium，无头、断网、独立会话。不得直接运行 `browser-use`、`start chrome`、`chrome://` 或用文件关联启动浏览器，不启用远程调试，不改系统配置，不自动安装。缺依赖或路径未核实则保留静态检查，注明“界面未实测”，继续其他工作。只计入实际完成的操作，不沿用上轮数字。此条不改变政府网站在线取证流程。
 
 ### 巡检、写表和收尾
 

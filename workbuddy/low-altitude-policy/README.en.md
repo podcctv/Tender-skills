@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.16.1
+
+The [offline report check](src/low-altitude-policy/references/batch.md) uses explicit local paths to Node, playwright-core and bundled Chromium. It checks search, filters and reset on the collection report and rendering on five other reports. Missing dependencies leave the UI check untested. The workflow never falls back to the system browser, remote debugging or an installer.
+
 ## Release 1.16.0
 
 [Board diagnostics](src/low-altitude-policy/references/depot.md) distinguish actual registrations from renewals and issue reports. A paused plan stays paused. [Procurement](src/low-altitude-policy/references/govproc.md) adds central and local notice formats and selected provincial sources. [Route recommendations](src/low-altitude-policy/references/transfer.md) use same-level experience across regions. The [local alerts page](src/low-altitude-policy/references/radar.md) separates deadlines, estimates and unresolved changes. No external notification is sent.

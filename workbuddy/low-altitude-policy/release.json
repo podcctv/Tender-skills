@@ -1,7 +1,7 @@
 {
   "name": "low-altitude-policy",
-  "sha256": "74ee60263cc0a33704b4073651feace64a38360b8ea1b820be309f84b6349665",
-  "size": 570230,
+  "sha256": "d7bbc00790b577e62ace779dfc2d9f476e0ae94ce567e6e5db15d9db52ec03c3",
+  "size": 576680,
   "updater_sha256": "bf132085d9d94abaad8a65352a4e8be558efb18040e04dfc88e0915be822a61b",
-  "version": "1.16.0"
+  "version": "1.16.1"
 }

@@ -5958,6 +5958,204 @@ def _checkup(a):
     return _stable_check(a,result,rows,state)
 
 
+# A local check must never go through the desktop URL handler or attach to an
+# existing browser. The Node entrypoint has no URL, shell or auto-discovery mode.
+_OFFLINE_UI_JS=r"""
+const fs=require('node:fs'), path=require('node:path');
+const [core,exe,mode]=process.argv.slice(1);
+let browser, loaded=false, errors=0, blocked=0, output={}, step='启动';
+function check(ok){if(!ok) throw Error('check')}
+async function collect(page){
+ step='卡片数据';
+ const search=page.locator('#search'),filter=page.locator('#filter'),reset=page.locator('#reset');
+ const cards=page.locator('#cards article');
+ const rows=await cards.evaluateAll(items=>items.map(c=>({
+   state:c.dataset.status,text:c.textContent.toLowerCase(),name:c.querySelector('h3').textContent.trim()
+ })));
+ const all=rows.length;
+ async function count(matches){
+   const n=matches.filter(Boolean).length;
+   const visible=await cards.evaluateAll(items=>items.map(c=>c.getClientRects().length>0));
+   check(visible.length===all && matches.every((v,i)=>v===visible[i]));
+   check((await page.locator('#count').textContent()).replace(/\s/g,'')===n+'/'+all);
+   check(await page.locator('#empty').isVisible()===(n===0));
+   return n+'/'+all;
+ }
+ async function baseline(){
+   check(await search.inputValue()==='' && await filter.inputValue()==='');
+   return await count(rows.map(()=>true));
+ }
+ async function clear(){
+   step='重置';
+   await reset.click();return await baseline();
+ }
+ const statuses=['本轮已配对','待补结果','需复核','沿用上期'];
+ check(rows.every(r=>statuses.includes(r.state)));
+ step='初始计数';output.初始=await baseline();
+ const term=rows.some(r=>r.text.includes('5s'))?'5S':Array.from(rows[0]?.name||'').slice(0,12).join('');
+ if(term){
+   step='搜索';await search.fill(term);
+   output.搜索=await count(rows.map(r=>r.text.includes(term.toLowerCase())));
+   await clear();
+ }else output.搜索='无样本，未测命中';
+ let miss='__no_match__';
+ while(rows.some(r=>r.text.includes(miss)))miss+='_';
+ step='无匹配';await search.fill(miss);
+ output.无匹配=await count(rows.map(()=>false));
+ await clear();
+ output.筛选={};
+ for(const label of statuses){
+   step='筛选';await filter.selectOption({label});
+   check(await filter.inputValue()===label);
+   output.筛选[label]=await count(rows.map(r=>r.state===label));
+   output.重置=await clear();
+ }
+}
+async function run(){
+ const html=fs.readFileSync(0,'utf8');
+ const {chromium}=require(path.join(core,'index.js'));
+ browser=await chromium.launch({executablePath:exe,headless:true,timeout:12000,
+  args:['--disable-background-networking','--disable-component-update','--no-first-run']});
+ const context=await browser.newContext({offline:true,serviceWorkers:'block',acceptDownloads:false});
+ await context.route('**/*',route=>{blocked++;return route.abort()});
+ const page=await context.newPage();
+ page.setDefaultTimeout(3500);
+ page.on('pageerror',()=>errors++);
+ page.on('popup',()=>errors++);
+ page.on('dialog',async d=>{errors++;await d.dismiss()});
+ step='加载';
+ await page.setContent(html,{waitUntil:'load',timeout:10000});
+ loaded=true;step='标题';
+ await page.locator('h1').first().waitFor({state:'visible'});
+ check((await page.title()).trim() && (await page.locator('h1').first().innerText()).trim());
+ if(mode==='collect')await collect(page);
+ step='离线核对';
+ check(page.url()==='about:blank' && errors===0 && blocked===0);
+}
+(async()=>{
+ let status='通过',timer;
+ try{
+   const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),34000)});
+   await Promise.race([run(),deadline]);
+ }catch{status=loaded?'未通过':'未实测'}
+ finally{
+   clearTimeout(timer);
+   if(browser)try{await browser.close()}catch{status='未通过';step='关闭'}
+ }
+ process.stdout.write(JSON.stringify({状态:status,界面已实测:loaded,页面错误:errors,拦截请求:blocked,
+  实测项:output,失败步骤:status==='通过'?'':step}));
+})();
+"""
+
+def _offline_local(p):
+    # Reject network paths and Windows aliases before touching the file system.
+    if p is None or not p.is_absolute() or '..' in p.parts:return False
+    text=str(p).replace('\\','/').lower()
+    return (not text.startswith('//') and '/windowsapps/' not in text
+            and ':' not in text[len(p.drive):] and '\0' not in text)
+
+def _offline_exe(p,engine):
+    if not _offline_local(p):return False
+    def allowed(x):
+        name=x.name.lower()
+        if os.name=='nt':
+            if not name.endswith('.exe'):return False
+            name=name[:-4]
+        if not engine:return name=='node'
+        if name not in ('chrome','chromium','headless_shell','chrome-headless-shell','chrome_headless_shell'):return False
+        route=x.as_posix().lower()
+        if any(s in route for s in ('/google/chrome','/microsoft/edge','/applications/google chrome',
+                  '/chromium/application/','/usr/bin/','/usr/lib/chromium/','/snap/bin/')):return False
+        return os.name!='nt' or any(s in route for s in ('/ms-playwright/','/chromium-','/chromium/',
+                  '/chrome-win','/chrome-headless-shell-win','/chrome-win64/','/chromium_headless_shell-'))
+    if not allowed(p):return False
+    target=p.resolve(strict=True)
+    return _offline_local(target) and allowed(target) and target.is_file() and os.access(target,os.X_OK)
+
+def _offline_template(name,document):
+    # Only accept the packaged reports and their exact executable script.
+    # Do not send the file path to Chromium. Add a second, restrictive CSP
+    # to the in-memory copy, leaving the original bytes and original CSP intact.
+    import base64
+    reports={
+        '采集复盘.html':('低空采集复盘',_collectview_js),
+        '全国商机全景工作台.html':('全国低空商机全景工作台',_deskview_js),
+        '政策资金穿透.html':('低空经济政策与资金穿透分析',_flowview_js),
+        '商机增量工作台.html':('低空经济 · 商机增量工作台',_pulse_html({}).split('<script>')[-1].split('</script>')[0]),
+        '负责人运行健康看板.html':('低空经济政策 · 负责人运行健康看板',_health_html({}).split('<script>')[-1].split('</script>')[0]),
+        '采购与合同预警.html':('采购与合同预警',None)}
+    if name not in reports:return
+    title,js=reports[name]
+    if '<svg' in document.lower():
+        icons=re.findall(r'<svg\b.*?</svg>',document,re.S)
+        if (name!='全国商机全景工作台.html' or document.lower().count('<svg')!=2 or
+                hashlib.sha256(''.join(icons).encode()).hexdigest()!=
+                'e9039aa51c12abf3c6e9448379b8adf3c87f92cbc7919bebf98d67d12032f895'):return
+    heading=re.findall(r'<title>([^<>]*)</title>',document)
+    titles=[title,'虚构演练 · '+title] if js else [title+' · '+v for v in ('虚构演练','本地证据复核')]
+    start=re.match(r'<!doctype html>\s*<html lang="zh-CN">(?:<head>)?<meta charset="utf-8">',document)
+    if (not start or len(heading)!=1 or heading[0] not in titles or '<h1' not in document
+        or 'Content-Security-Policy' not in document or not document.rstrip().endswith('</html>')
+        or re.search(r'<(?:iframe|object|embed|base|form|link|img|image|use)\b|http-equiv\s*=\s*["\x27]?refresh',document,re.I)
+        or re.findall(r'<script>(.*?)</script>',document,re.S)!=([] if js is None else [js])):return
+    scripts="'none'" if not js else "'sha256-"+base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()+"'"
+    csp=('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; base-uri \'none\'; '
+         'form-action \'none\'; style-src \'unsafe-inline\'; script-src '+scripts+'">')
+    return document[:start.end()]+csp+document[start.end():]
+
+def _offline_ui(a):
+    import subprocess
+    summary=dict(状态='未实测',界面已实测=False,静态检查='未通过',范围='仅渲染，交互未测')
+    def skip(reason):
+        return {**summary,'原因':'界面未实测，'+reason}
+    try:
+        if (not _offline_local(a.html) or a.html.is_symlink()
+                or not _offline_local(a.html.resolve(strict=True)) or not a.html.is_file()
+                or a.html.stat().st_size>32*1024*1024):return skip('需受支持的本机报告')
+        doc=_offline_template(a.html.name,a.html.read_bytes().decode('utf-8-sig').replace('\r\n','\n'))
+        if doc is None:return skip('报告格式或脚本与本版不符')
+        summary['静态检查']='模板符合'
+        mode='collect' if a.html.name=='采集复盘.html' else 'render'
+        if mode=='collect':summary['范围']='渲染、搜索、状态筛选、重置'
+        if (not _offline_exe(a.node,False) or not _offline_exe(a.chromium,True)
+                or not _offline_local(a.core) or not _offline_local(a.core.resolve(strict=True))
+                or any(not (a.core/f).is_file() or (a.core/f).resolve(strict=True).parent!=a.core.resolve(strict=True)
+                       for f in ('index.js','package.json'))
+                or (a.core/'package.json').stat().st_size>1024*1024):
+            return skip('缺少可信的本机 Node、playwright-core 或内置 Chromium 路径')
+        pkg=read(a.core/'package.json')
+        if pkg.get('name')!='playwright-core' or not re.fullmatch(r'\d+\.\d+\.\d+[-.\w]*',pkg.get('version','')):
+            return skip('playwright-core 包信息不符')
+        # Never inherit Node preloads, Playwright debugging or browser overrides.
+        env={k:v for k,v in os.environ.items() if k.upper() in {
+            'SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LOCALAPPDATA','APPDATA','PROGRAMDATA',
+            'USERPROFILE','HOME','LANG','LC_ALL','PATH','SYSTEMDRIVE','PROCESSOR_ARCHITECTURE'}}
+        proc=subprocess.run([str(a.node),'-e',_OFFLINE_UI_JS,str(a.core),str(a.chromium),mode],
+            shell=False,cwd=a.node.parent,input=doc.encode(),timeout=45,env=env,
+            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        if proc.returncode:return skip('内置运行环境启动或执行异常')
+        result=json.loads(proc.stdout)
+        step=result.get('失败步骤')
+        if step not in ('','启动','加载','标题','卡片数据','初始计数','搜索','无匹配','筛选','重置','离线核对','关闭'):
+            return skip('无法核实执行阶段')
+        if result['状态']=='未实测':return skip('内置运行环境或报告加载失败，阶段为'+step)
+        if (result['状态'] not in ('通过','未通过') or result['界面已实测'] is not True
+            or set(result)!={'状态','实测项','界面已实测','页面错误','拦截请求','失败步骤'}
+            or not isinstance(result['实测项'],dict)):return skip('未获得有效核验结果')
+        checks=result['实测项']
+        if result['状态']=='通过':
+            if (step or result['页面错误']!=0 or result['拦截请求']!=0 or (mode=='collect' and
+                (not {'初始','搜索','无匹配','筛选','重置'}<=checks.keys()
+                 or checks['初始']!=checks['重置']
+                 or set(checks['筛选'])!={'本轮已配对','待补结果','需复核','沿用上期'}))):
+                return skip('核验数据不完整或不一致')
+        return {**summary,**result}
+    except subprocess.TimeoutExpired:return skip('核验超时，未获得完整结果')
+    except (OSError,ValueError,KeyError,AttributeError,TypeError,RuntimeError,subprocess.SubprocessError):
+        return skip('本机报告、依赖或回读不可用')
+
+
 def main():
     par=argparse.ArgumentParser(description=__doc__)
     sub=par.add_subparsers(dest='cmd',required=True)
@@ -6014,6 +6212,9 @@ def main():
     _health_parser(sub)
     _collect_parser(sub)
     _radar_parser(sub)
+    ui=sub.add_parser('offline-ui',help='使用已验证的内置 Chromium 离线核验本机报告')
+    for arg in ('html','node','core','chromium'):
+        ui.add_argument('--'+arg,type=Path,required=arg=='html')
     _shelf_parser(sub)
     _checkup_parser(sub)
     incident=sub.add_parser('incident')
@@ -6047,6 +6248,9 @@ def main():
         elif a.cmd=='efficiency':info=_efficiency_run(a)
         elif a.cmd=='health':info=_health_run(a)
         elif a.cmd=='transfer':info=_transfer_run(a)
+        elif a.cmd=='offline-ui':
+            info=_offline_ui(a)
+            if info['状态']!='通过':code=3
         elif a.cmd=='radar':info=_collect_radar(a) if a.action=='scan' else _radar_demo(a)
         elif a.cmd=='collect':info=_fetchpublic_run(a) if a.action=='fetch' else _collect_run(a)
         elif a.cmd=='supply':info=_supply_run(a)
@@ -6074,7 +6278,7 @@ def main():
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
-        if a.cmd not in ('shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
+        if a.cmd not in ('offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
