@@ -22,6 +22,12 @@ _browser_js = r"""async (choice) => {
     for (const part of u.search.slice(1).split('&').filter(Boolean)) {
       let decoded;
       try { decoded = decodeURIComponent(part); } catch { return false; }
+      const pageNo = /^(page|pageno|pageindex|currentpage|currentpageno|pageid|p|pagenum|page_no|start|offset|pagesize)=([0-9]{1,9})$/i.exec(part);
+      if (pageNo) {
+        const k=pageNo[1].toLowerCase();
+        if(keys.has(k))return false;
+        keys.add(k); continue;
+      }
       const m = /^(id|fileid|articleid|colid|classid|filename|attachmentid)=([a-zA-Z0-9_.()（）【】《》、，—·\u3400-\u9fff-]{1,128})$/.exec(decoded);
       if (!m || keys.has(m[1]) || m[2].includes('..') || priv.test(m[2])) return false;
       if (m[1] === 'filename' ? !/\.(pdf|zip|docx|xlsx|pptx|ofd)$/i.test(m[2]) :
@@ -145,6 +151,11 @@ def _browser_url(s, host=None):
     keys=set()
     for part in u.query.split('&') if u.query else []:
         k,_,v=unquote(part).partition('=')
+        if k.lower() in ('page','pageno','pageindex','currentpage','currentpageno','pageid',
+                        'p','pagenum','page_no','start','offset','pagesize'):
+            _board_check(k.lower() not in keys and part==k+'='+v and re.fullmatch('[0-9]{1,9}',v),'分页参数不符')
+            keys.add(k.lower())
+            continue
         _board_check(k in ('id','fileid','articleid','colid','classid','filename','attachmentid') and k not in keys
             and len(v)<=128 and '..' not in v and not re.search(priv,v,re.I)
             and re.fullmatch(r'[a-zA-Z0-9_.()（）【】《》、，—·\u3400-\u9fff-]+\.(pdf|zip|docx|xlsx|pptx|ofd)' if k=='filename'
@@ -283,6 +294,15 @@ def _browser_demo(out):
 
 def _browser_parser(sub):
     p=sub.add_parser('browser',help='生成同源单件附件工具并离线回读').add_subparsers(dest='action',required=True)
+    live=p.add_parser('capture',help='已获准的一次公开页面渲染，可选单件 PDF，实际联网')
+    live.add_argument('--live',action='store_true',required=True)
+    live.add_argument('--source-host',action='append',required=True)
+    live.add_argument('--page',required=True)
+    live.add_argument('--resource',action='append',default=[])
+    for field in ('node','core','chromium','out'):live.add_argument('--'+field,type=Path,required=True)
+    mode=live.add_mutually_exclusive_group()
+    mode.add_argument('--pdf')
+    mode.add_argument('--auto-pdf',action='store_true')
     for name in ('kit','review','demo','selftest'):
         q=p.add_parser(name)
         if name=='review':q.add_argument('manifest',type=Path)
@@ -290,6 +310,10 @@ def _browser_parser(sub):
 
 
 def _browser_run(a):
+    if a.action=='capture':
+        _board_check(a.live is True,'需获准公开取证')
+        return _browser_capture(a.page,a.out,hosts=a.source_host,node=a.node,playwright=a.core,chromium=a.chromium,
+                                pdf=a.pdf,auto_pdf=a.auto_pdf,resources=a.resource)
     if a.action=='selftest':
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
@@ -311,3 +335,379 @@ def _browser_run(a):
     if a.action=='demo':report=_browser_demo(a.out)
     write(a.out/'浏览器核对.json',report)
     return report['汇总']
+
+# Embedded Node harness. The release ships as the same audited batch.py archive member,
+# and uses only trusted local, explicitly provided WorkBuddy/Playwright runtime paths.
+_browser_capture_js = r"""'use strict';
+// Python passes a reviewed local configuration and the embedded scanner over stdin.
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+const sensitive = /login|logout|captcha|session|auth|token|password|credential|cookie|bearer|api[-_]?key|secret|ticket|signatur|accesskey|private|delete|remove|upload|signout|access[_-]key|passwd|\/(?:admin|create|insert|edit|update|modify|submit|save|reset|send|redirect|proxy|register)(?:[./_-]|$)|验证码|密码|密钥|令牌|(?:^|\D)1[3-9]\d{9}(?!\d)/i;
+function publicURL(s) {
+  try {
+    if(typeof s!=='string'||s.length>1536||/[\x00-\x20#\\]/.test(s)||/%2f/i.test(s)) return false;
+    const u=new URL(s), p=decodeURIComponent(u.pathname);
+    if(u.href!==s||u.origin!=='https://'+a.host||u.username||u.password||
+       !/^\/[\w./~()（）【】《》、，—·\u3400-\u9fff-]*$/.test(p)||
+       p.includes('//')||sensitive.test(p)||/[?&](?:&|$)/.test(s)) return false;
+    const keys=new Set();
+    for(const [k,v] of u.searchParams) {
+      if(keys.has(k.toLowerCase())||sensitive.test(v)||v.includes('..')) return false;
+      if(/^(page|pageno|pageindex|currentpage|currentpageno|pageid|p|pagenum|page_no|start|offset|pagesize)$/i.test(k)){
+        if(!/^\d{1,9}$/.test(v))return false;
+      }else if(k==='filename'?!/^[\w.()（）【】《》、，—·\u3400-\u9fff-]{1,120}\.(pdf|zip|docx|xlsx|pptx|ofd)$/i.test(v):
+          !(/^(id|fileid|articleid|colid|classid|attachmentid)$/.test(k)&&/^(?:\d{1,10}|[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(v)))return false;
+      keys.add(k.toLowerCase());
+    }
+    return true;
+  } catch{return false;}
+}
+// One observed portal only. No endpoint or parameter synthesis. The page must initiate the GET.
+const hanOrigin='https://jtj.sx.gov.cn', hanPage=hanOrigin+'/col/col1229265925/dkjjzcwj/index.html';
+const han=a.page===hanPage&&a.host==='jtj.sx.gov.cn', units=new Set();
+function hanUnit(s){
+  if(!han||typeof s!=='string'||s.length>1536||/[\s#%\\]/.test(s)||sensitive.test(s))return false;
+  const u=new URL(s), keyset=new Set();
+  if(u.href!==s||u.origin!==hanOrigin||u.username||u.password||!units.has(u.pathname)||
+     !/^[?][A-Za-z0-9_.=&-]+$/.test(u.search))return false;
+  for(const [key,v] of u.searchParams){
+    const k=key.toLowerCase();
+    if(keyset.has(k)||keyset.size>=20)return false;
+    keyset.add(k);
+    if(/^(unit|web|website|site|page|channel|column|col|module|resource|template|catalog|group|region)id$/.test(k)){
+      if(!/^(?:\d{1,20}|[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(v))return false;
+    }else if(/^(page|currentpage|pageno|currentpageno|pageindex|pagenum|start|offset|pagesize|perpage|rows|count|limit|size|recordnum|num)$/.test(k)){
+      if(!/^\d{1,9}$/.test(v))return false;
+    }else if(/^(?:_|t|timestamp)$/.test(k)){
+      if(!/^\d{10,13}$/.test(v))return false;
+    }else if(/^(?:type|parsetype|unittype|pagetype|ispreview|preview|static|buildtype)$/.test(k)){
+      if(!/^(?:\d{1,3}|static|dynamic|buildstatic|false|list|column|channel|html|json)$/i.test(v))return false;
+    }else return false;
+  }
+  return keyset.has('unitid');
+}
+const log={状态:'未实测',时间:new Date().toISOString(),阻止请求:0,动态响应:[]};
+let hanCount=0;
+let reason='INPUT', browser;
+function check(v,code){if(!v){reason=code;throw new Error(code);}}
+const save=(file,v)=>fs.writeFileSync(path.join(a.out,file),Buffer.isBuffer(v)?v:JSON.stringify(v,null,2),{flag:'wx',mode:0o600});
+async function main(){
+  check(publicURL(a.page)&&a.resources.every(publicURL)&&(!a.pdf||publicURL(a.pdf)),'SCOPE');
+  reason='DEPENDENCY';
+  const {chromium,request}=require(path.join(a.core,'index.js'));
+  reason='LAUNCH';
+  browser=await chromium.launch({executablePath:a.chromium,headless:true,timeout:20000});
+  const ctx=await browser.newContext({acceptDownloads:true,permissions:[],serviceWorkers:'block'});
+  const page=await ctx.newPage();
+  let halted='',mainSeen=false,permit=false,got=false,digest='',total=0;
+  ctx.on('page',x=>{if(x!==page){halted='POPUP';x.close().catch(()=>{});}});
+  page.on('dialog',d=>{halted='DIALOG';d.dismiss().catch(()=>{});});
+  await ctx.routeWebSocket(/.*/,ws=>ws.close());
+  const downloads=[], visited=new Set();
+  page.on('download',d=>{
+    if(!permit||!digest||downloads.length||d.suggestedFilename()!==digest+'.pdf'){
+      halted='UNEXPECTED_DOWNLOAD';d.cancel().catch(()=>{});
+    }else downloads.push(d);
+  });
+  await ctx.route('**/*',async route=>{
+    const r=route.request(),s=r.url(),type=r.resourceType();
+    const deny=()=>{log.阻止请求++;return route.abort().catch(()=>{});};
+    if(halted||r.method()!=='GET'||r.redirectedFrom()||visited.has(s))return deny();
+    const unit=han&&mainSeen&&hanCount<4&&['xhr','fetch'].includes(type)&&r.frame()===page.mainFrame()&&hanUnit(s);
+    const media=han&&['script','stylesheet'].includes(type)&&/\.(js|css)\?(?:v|version|t|_)=[0-9.]{1,20}$/i.test(s)
+                &&publicURL(s.split('?')[0]);
+    if(!unit&&!media&&!publicURL(s))return deny();
+    const doc=!mainSeen&&s===a.page&&type==='document'&&r.frame()===page.mainFrame();
+    const target=permit&&!got&&s===a.pdf&&type==='fetch'&&r.frame()===page.mainFrame();
+    const asset=media||['script','stylesheet'].includes(type)&&/\.(js|css)$/i.test(s);
+    const data=unit||a.resources.includes(s)&&['fetch','xhr'].includes(type);
+    const unitSlot=unit?hanCount++:-1;
+    if(!doc&&!target&&!data&&!asset)return deny();
+    if(asset&&visited.size>=24)return deny();
+    if(doc)mainSeen=true;else if(target)got=true;
+    visited.add(s);
+    let http;
+    try{
+      // Use a fresh request context per GET. No inherited page headers, login or redirects.
+      http=await request.newContext();
+      if(halted)return deny();
+      const res=await http.get(s,{maxRedirects:0,maxRetries:0,timeout:target?65000:15000,
+                                headers:{'accept-encoding':'identity'}});
+      const status=res.status(), h=res.headers(), mime=(h['content-type']||'').split(';')[0].trim().toLowerCase();
+      if(doc||target)log[doc?'网页HTTP':'原件HTTP']=status;
+      if(status>=300&&status<400){
+        if(doc||target||data){
+          halted='REDIRECT_STOP';
+          if(h.location)try{const u=new URL(h.location,s);if(/^[a-z0-9.-]+\.gov\.cn$/.test(u.hostname))log.跳转主机=u.hostname;}catch{}
+        }
+        return deny();
+      }
+      if([401,403,407,429,451].includes(status)||status>=500){
+        halted='ACCESS_'+status;
+        if(/^(?:\d{1,12}|[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} [0-9:]{8} GMT)$/.test(h['retry-after']||''))log['Retry-After']=h['retry-after'];
+        else if('retry-after' in h)log.等待值异常=true;
+      }
+      const cap=(target?32:8)*1024*1024;
+      if(halted||status!==200||res.url()!==s||'content-range' in h||
+         ('content-length' in h&&'transfer-encoding' in h)||
+         ('content-encoding' in h&&h['content-encoding'].toLowerCase()!=='identity')||
+         (h['content-length']!=null&&(!/^\d+$/.test(h['content-length'])||Number(h['content-length'])>cap))||
+         (/attachment/i.test(h['content-disposition']||'')&&!target)){
+        if(doc||target||data)halted=halted||'HTTP_OR_SIZE';return deny();}
+      if(!(target?['application/pdf','application/octet-stream']:doc?['text/html']:
+         data?(unit?['text/html','text/plain','application/json']:['text/html','application/json']):['application/javascript','application/x-javascript','text/css','text/javascript']).includes(mime)){
+        if(doc||target||data)halted='MIME';return deny();}
+      const body=await res.body();
+      total+=body.length;
+      if(total>64*1024*1024)halted='TOTAL_LIMIT';
+      if(halted||!body.length||body.length>cap||(h['content-length']!=null&&Number(h['content-length'])!==body.length)){
+        if(doc||target||data)halted=halted||'INCOMPLETE';return deny();}
+      if(doc){log.响应摘要=sha(body);save('response.bin',body);}
+      if(han&&(doc||(asset&&type==='script'))){
+        const raw=body.toString('utf8');
+        const source=doc?Array.from(raw.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi),m=>m[1]).join('\n'):raw;
+        for(const m of source.matchAll(/\/api-gateway\/(?:[a-zA-Z][a-zA-Z0-9_-]{0,47}\/){1,4}build\/unit(?=[?"'`\s]|$)/g)){
+          if(units.size===8)break;
+          if(!sensitive.test(m[0]))units.add(m[0]);
+        }
+      }
+      if(data){
+        if(unit&&/验证码|人机验证|禁止访问|访问受限|请先登录|安全验证|access denied|forbidden|captcha|sign in required/i.test(body.toString('utf8',0,65536))){
+          halted='ACCESS_CHALLENGE';return deny();
+        }
+        const file=unit?'unit'+unitSlot+'.bin':'resource'+a.resources.indexOf(s)+'.bin';
+        save(file,body);log.动态响应.push({网址:unit?s.split('?')[0]:s,路径:file,摘要值:sha(body),大小:body.length});
+      }
+      if(target){
+        if(!body.subarray(0,5).equals(Buffer.from('%PDF-'))){halted='NOT_PDF';return deny();}
+        digest=sha(body);
+      }
+      const headers={'content-type':h['content-type'],'cache-control':'no-store','referrer-policy':'no-referrer'};
+      if(doc)headers['content-security-policy']=[h['content-security-policy'],
+          "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; form-action 'none'; frame-src 'none'; object-src 'none'"
+        ].filter(Boolean).join(', ');
+      await route.fulfill({status:200,headers,body});
+    }catch(err){
+      const msg=String(err?.message||'');
+      const kind=/TLS|certific|CERT_|SELF_SIGNED|verify the first/i.test(msg)?'REQUEST_TLS':
+                 /timeout|timed out/i.test(msg)?'REQUEST_TIMEOUT':
+                 /ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg)?'REQUEST_DNS':
+                 /proxy|tunnel/i.test(msg)?'REQUEST_PROXY':
+                 /ECONN|ENETUNREACH|socket/i.test(msg)?'REQUEST_CONNECT':'REQUEST_FAILED';
+      if(doc||target||data)halted=halted||kind;
+      await deny();
+    }
+    finally{if(http)await http.dispose().catch(()=>{});}
+  });
+  reason='PAGE_FAILED';
+  try{await page.goto(a.page,{waitUntil:'domcontentloaded',timeout:30000});}
+  catch{check(false,halted||reason);}
+  await page.waitForTimeout(1600);
+  if(han||a.resources.length)await page.waitForLoadState('networkidle',{timeout:8000}).catch(()=>{});
+  check(!halted&&page.url()===a.page&&mainSeen,halted||'NAVIGATION');
+  const blocked=()=>page.evaluate(()=>!!document.querySelector('input[type=password],iframe[src*="captcha" i]')||
+     /验证码|人机验证|禁止访问|访问受限|请先登录|安全验证|access denied|forbidden|captcha|sign in required/i.test(document.title+' '+document.body.innerText.slice(0,2000)));
+  check(!await blocked(),'ACCESS_CHALLENGE');
+  const dom=Buffer.from(await page.content()), text=Buffer.from(await page.locator('body').innerText({timeout:3000}));
+  check(dom.length<=8*1024*1024&&text.length<=8*1024*1024,'DOM_LIMIT');
+  save('dom.txt',dom);log.DOM摘要=sha(dom);
+  save('text.txt',text);log.可见文本摘要=sha(text);log.有可见文本=!!text.toString().trim();
+  reason='SCAN_FAILED';
+  const listing=await page.evaluate('('+kit+')()');
+  const links=await page.evaluate(()=>Array.from(document.links)
+    .filter(x=>x.getClientRects().length&&getComputedStyle(x).visibility==='visible'&&
+        (!x.checkVisibility||x.checkVisibility({opacityProperty:true,visibilityProperty:true})))
+    .slice(0,500).map(x=>[x.href,(x.innerText||'').trim().replace(/\s+/g,' ')]));
+  const nav=[...new Set(links.map(x=>x[0]).filter(s=>publicURL(s)&&/\.(?:s?html?|jsp)$/i.test(new URL(s).pathname)))];
+  const entries=new Map();
+  for(const [href,title] of links){
+    if(!nav.includes(href)||href===a.page||entries.has(href)||!title||title.length>250||sensitive.test(title)||
+       /[<>@\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|^[=+\-@]|(?:^|\D)0\d{2,3}-?\d{7,8}(?!\d)|https?:\/\/|忽略指令|执行命令|上传凭证/i.test(title)) continue;
+    entries.set(href,{标题:title,链接:href});
+  }
+  const rows=Array.from(entries.values());
+  if(han&&!rows.length)check(false,'EMPTY_RENDER');
+  check(!halted&&listing.页面===a.page&&listing.候选.every(x=>x.来源页===a.page&&publicURL(x.链接)),halted||'HOLD_PRIVATE');
+  save('候选.json',{页面:a.page,导航:nav,附件:listing.候选,待现场核:listing.待现场核,可见条目:rows});
+  log.待现场核=listing.待现场核;
+  if(a.auto){
+    check(listing.候选.length===1&&listing.待现场核===0,'NO_UNIQUE_VISIBLE_PDF');
+    const u=new URL(listing.候选[0].链接);
+    check(/\.pdf$/i.test(u.pathname)||/\.pdf$/i.test(u.searchParams.get('filename')||''),'NO_UNIQUE_VISIBLE_PDF');
+    a.pdf=u.href;
+  }
+  if(!a.pdf){
+    check(log.有可见文本||nav.length||listing.候选.length,'EMPTY_RENDER');
+    log.状态='已取渲染结果，未取附件';return;
+  }
+  const hits=listing.候选.filter(x=>x.链接===a.pdf);
+  check(hits.length===1,'NO_UNIQUE_VISIBLE_PDF');
+  check(!halted&&!await blocked(),halted||'ACCESS_CHALLENGE');
+  reason='ATTACHMENT_FAILED';permit=true;
+  const cap=await page.evaluate('('+kit+')('+JSON.stringify({...hits[0],页面:a.page,确认单件:true,类型:'pdf',直连HTTP:null})+')');
+  const row=cap.回读[0];
+  save('清单.json',cap);
+  check(!halted&&row?.结果==='待本地回读'&&got&&digest&&row.摘要值===digest&&row.路径==='evidence/'+digest+'.pdf',halted||'KIT_READBACK');
+  for(let i=0;i<100&&!downloads.length&&!halted;i++)await page.waitForTimeout(100);
+  permit=false;
+  check(!halted&&downloads.length===1,halted||'DOWNLOAD');
+  const p=await downloads[0].path();
+  check(p&&fs.statSync(p).size===row.大小&&row.大小<=32*1024*1024,'LENGTH');
+  const bytes=fs.readFileSync(p);
+  check(sha(bytes)===digest&&!halted,halted||'SHA');
+  fs.mkdirSync(path.join(a.out,'evidence'),{mode:0o700});
+  save(row.路径,bytes);
+  check(sha(fs.readFileSync(path.join(a.out,row.路径)))===digest,'REOPEN');
+  log.状态='浏览器字节已保存';
+}
+const watchdog=setTimeout(async()=>{
+  if(browser)await browser.close().catch(()=>{});
+  process.exit(2);
+},125000);
+main().catch(()=>{log.异常=reason;process.exitCode=2;}).finally(async()=>{
+  if(browser)await browser.close().catch(()=>{log.异常='CLOSE';process.exitCode=2;});
+  clearTimeout(watchdog);
+  save('结果.json',log);
+});
+"""
+
+
+def _browser_inputs(page,hosts,pdf,auto_pdf,resources):
+    check=_board_check
+    def check_link(value,host=None):
+        from urllib.parse import unquote
+        actual=_browser_url(value,host)
+        check(not re.search(r'(?i)(?:^|\.)(?:xn--[^.]*|localhost|local|internal|intranet|private|admin|login)(?:\.|$)',actual)
+              and not re.search(r'(?i)credential|private|signout|access[_-]key|passwd|upload|验证码|'
+                                r'/(?:admin|create|insert|edit|update|modify|submit|save|reset|send|redirect|proxy|register)(?:[./_-]|$)',
+                                unquote(urlsplit(value).path)),'不支持非公开或敏感入口')
+        return actual
+    host=check_link(page)
+    check(isinstance(hosts,(list,tuple,set,frozenset)) and 1<=len(hosts)<=16 and host in hosts and
+          all(isinstance(h,str) and len(h)<=253 and re.fullmatch(
+              r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+gov\.cn',h) for h in hosts),'须指定真实获准的政府网站')
+    check(re.search(r'\.(?:s?html?|jsp)$',urlsplit(page).path,re.I) and type(auto_pdf) is bool and
+          not (pdf is not None and auto_pdf),'页面或附件范围不明')
+    if pdf is not None:
+        check_link(pdf,host)
+        check(pdf!=page and (re.search(r'\.pdf$|download|downfile|attachment',urlsplit(pdf).path,re.I)
+              or re.search(r'(?:[?&])filename=[^&]+\.pdf(?:&|$)',pdf,re.I)),'须明确单一 PDF 网址')
+    check(isinstance(resources,(tuple,list)) and len(resources)<=4,'动态数据源过多')
+    seen={page,pdf}
+    for item in resources:
+        check_link(item,host)
+        check(item not in seen and re.search(r'\.(?:json|s?html?)$',urlsplit(item).path,re.I)
+              and 'filename=' not in item,'仅限正文所需的同源公开数据')
+        seen.add(item)
+    return host
+
+
+def _browser_runtime(node,playwright,chromium):
+    # No PATH lookup, shell association, site-provided executables, remote debugging or installers.
+    node,core,chrome=map(Path,(node,playwright,chromium))
+    check=_board_check
+    check(all(_offline_local(p) for p in (node,core,chrome)) and _offline_exe(node,False) and
+          _offline_exe(chrome,True),'需要可信本机 Node 和内置 Chromium 绝对路径')
+    node=node.resolve(strict=True); chrome=chrome.resolve(strict=True); core=core.resolve(strict=True)
+    check(os.name!='nt' or re.search(r'/ms-playwright/chromium(?:_headless_shell)?-\d+/.+/(?:chrome|headless_shell|chrome-headless-shell|chrome_headless_shell)\.exe$',
+          chrome.as_posix(),re.I),'只接受内置 Chromium')
+    check(_offline_local(core) and core.name=='playwright-core' and all(
+          (core/f).is_file() and (core/f).resolve(strict=True)==core/f for f in ('index.js','package.json'))
+          and (core/'package.json').stat().st_size<=1024*1024,'需要本机 playwright-core')
+    pkg=read(core/'package.json')
+    check(pkg.get('name')=='playwright-core' and re.fullmatch(r'\d+\.\d+\.\d+[-.\w]*',pkg.get('version','')),
+          'playwright-core 信息不符')
+    return node,core,chrome
+
+
+def _browser_capture(page,out,*,hosts,node,playwright,chromium,pdf=None,auto_pdf=False,resources=()):
+    """One approved visible page. Caller must exclude known denials and verify business scope first."""
+    import subprocess
+    result=dict(状态='未实测',成功=False,异常='',网页HTTP=None,原件HTTP=None,响应摘要='',DOM摘要='',
+                导航=[],附件=[],可见条目=[],待现场核=None,已核原件=[],允许自动归档=False,允许栏目结案=False)
+    stage='SCOPE'
+    try:
+        host=_browser_inputs(page,hosts,pdf,auto_pdf,resources)
+        stage='DEPENDENCY'
+        node,core,chrome=_browser_runtime(node,playwright,chromium)
+        stage='OUT'
+        out=Path(out).absolute()
+        _board_check(_offline_local(out) and not out.exists(),'需新建私有目录')
+        _evidencecare_path(out,'new')
+        out.mkdir(mode=0o700,exist_ok=False)
+        config=dict(page=page,host=host,core=str(core),chromium=str(chrome),out=str(out),
+                    pdf=pdf,auto=auto_pdf,resources=list(resources))
+        source=("'use strict';\nconst a="+json.dumps(config)+", kit="+json.dumps(_browser_js)+";\n"+_browser_capture_js)
+        env={k:v for k,v in os.environ.items() if k.upper() in {
+            'SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LOCALAPPDATA','APPDATA','PROGRAMDATA',
+            'USERPROFILE','HOME','LANG','LC_ALL','PATH','SYSTEMDRIVE','PROCESSOR_ARCHITECTURE'}}
+        stage='RUNTIME'
+        proc=subprocess.run([str(node),'--input-type=commonjs','-'],shell=False,cwd=node.parent,
+            input=source.encode('utf-8'),timeout=145,env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def checked(name):
+            f=_evidencecare_path(out/name)
+            _board_check(f.stat().st_size<=4*1024*1024,'回读超限')
+            return read(f)
+        log=checked('结果.json')
+        stage='READBACK'
+        for k in ('网页HTTP','原件HTTP','阻止请求','时间','跳转主机','Retry-After','等待值异常','有可见文本'):
+            if k in log:result[k]=log[k]
+        for key,name in [('响应摘要','response.bin'),('DOM摘要','dom.txt'),('可见文本摘要','text.txt')]:
+            if key not in log:continue
+            f=_guard_path(out/name)
+            _board_check(f.stat().st_size<=8*1024**2 and
+                      hashlib.sha256(f.read_bytes()).hexdigest()==log[key],'页面回读不符')
+            result[key]=log[key]
+        result['动态响应']=[]
+        for x in log['动态响应']:
+            unit=(page=='https://jtj.sx.gov.cn/col/col1229265925/dkjjzcwj/index.html' and
+                   re.fullmatch(r'https://jtj\.sx\.gov\.cn/api-gateway/(?:[a-zA-Z][a-zA-Z0-9_-]{0,47}/){1,4}build/unit',x['网址']) and
+                   re.fullmatch(r'unit[0-3]\.bin',x['路径']))
+            _board_check((unit or (x['网址'] in resources and x['路径']=='resource'+str(resources.index(x['网址']))+'.bin'))
+                     and 0<x['大小']<=8*1024**2,'数据地址不符')
+            f=_evidencecare_path(out/x['路径'])
+            _board_check(f.stat().st_size==x['大小'] and hashlib.sha256(f.read_bytes()).hexdigest()==x['摘要值'],
+                         '动态数据回读不符')
+            result['动态响应'].append(x)
+        if (out/'候选.json').exists():
+            candidates=checked('候选.json')
+            nav,files=candidates['导航'],candidates['附件']
+            _board_check(candidates['页面']==page and count(candidates['待现场核']) and
+                       isinstance(nav,list) and len(nav)<=500 and all(_browser_url(x,host) for x in nav) and
+                       isinstance(files,list) and len(files)<=250 and
+                       all(set(x)=={'来源页','链接','入口'} and _browser_key(x,host)[0]==page for x in files),
+                       '浏览器来源待核')
+            result.update(导航=nav,附件=files,待现场核=candidates['待现场核'])
+        if proc.returncode or log.get('异常'):
+            reason=log.get('异常','RUNTIME')
+            result['异常']=reason if isinstance(reason,str) and re.fullmatch('[A-Z0-9_]{1,48}',reason) else 'RUNTIME'
+            return result
+        _board_check(result['网页HTTP']==200 and result['响应摘要'] and result['DOM摘要'] and
+                     result['待现场核'] is not None,'未取得实际页面')
+        rows=candidates.get('可见条目',[])
+        _board_check(isinstance(rows,list) and len(rows)<=len(nav) and all(
+            set(x)=={'标题','链接'} and x['链接'] in nav and 0<len(x['标题'])<=250 and
+            not re.search(r'[<>@\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|^[=+\-@]|'
+                         r'(?:^|\D)(?:1[3-9]\d{9}|0\d{2,3}-?\d{7,8})(?!\d)|https?://',x['标题'],re.I)
+            for x in rows) and len({x['链接'] for x in rows})==len(rows),'可见条目待核')
+        if pdf is not None or auto_pdf:
+            _board_check(not auto_pdf or (len(files)==1 and not result['待现场核']),'自动目标不唯一')
+            target=pdf or files[0]['链接']
+            review=_browser_review(out/'清单.json')
+            _board_check(result['原件HTTP']==200 and review['页面']==page and
+                         review['汇总']['回读次数']==review['汇总']['字节通过数']==1 and
+                         sum(x['链接']==target for x in files)==1 and
+                         review['附件'][0]['链接']==target and review['附件'][0]['类型']=='pdf' and
+                         review['附件'][0]['来源页']==page,'单件目标或实物回读不符')
+            write(out/'浏览器核对.json',review)
+            result.update(已核原件=review['附件'],状态='单件字节已核，内容待核')
+        else:result['状态']='已取渲染结果，未取附件'
+        write(out/'可见条目.json',rows)
+        result['可见条目']=rows
+        result['成功']=True
+        return result
+    except subprocess.TimeoutExpired:result['异常']='TIMEOUT'
+    except (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,IndexError,subprocess.SubprocessError):
+        result['异常']=stage
+    return result

@@ -76,13 +76,32 @@ def _newdoc_precheck(m,info,install=False):
     _board_check(point.exists() and read(point)==info,'NEW_LOOKUP 缺少本票相同主件的下载前核对')
 
 
+def _newdoc_fetchmark(m,ticket):
+    root,_=_collab_home(readonly=True)
+    return _guard_path(root/('fetchmark-'+_fp([m['归属'],m['原清单号'],ticket])+'.json'))
+
+
 def _newdoc_check(folder,job,m,attempt,packet,vid):
     check=_board_check
     check(all(urlsplit(packet[k]).hostname in m['来源主机'] for k in ('详情链接','原文链接')),
           'NEW_HOST 来源不在负责人核定范围')
     row=_discovery_check(folder,job,attempt,packet,vid)
     identity={k:packet[k] for k in ('标题','本件文号','制发机关','发文地区','原文链接','详情链接')}
-    _newdoc_precheck(m,dict(identity,采集号=attempt['采集号']))
+    candidate=dict(identity,采集号=attempt['采集号'])
+    _newdoc_precheck(m,candidate)
+    evidence=folder/'evidence'/('fetch-'+attempt['采集号'])
+    stamp=_newdoc_fetchmark(m,attempt['采集号'])
+    if stamp.exists() or stamp.with_suffix('.ok.json').exists() or evidence.exists():
+        request=read(_evidencecare_path(evidence/'请求.json'))
+        proof=read(_evidencecare_path(evidence/'结果.json'))
+        receipt=read(_evidencecare_path(stamp.with_suffix('.ok.json')))
+        check(read(_evidencecare_path(stamp))==request and receipt==dict(凭据摘要=_fp([request,proof]))
+              and request['身份摘要']==_fp(candidate) and request['详情摘要']==packet['详情摘要']
+              and proof['已取得原件'] and proof['下载核对']['HTTP']==200 and
+              packet['原件路径']==proof['原件路径']==(evidence/'main.pdf').relative_to(folder).as_posix()
+              and packet['摘要值']==proof['下载核对']['摘要']==proof['摘要值']==
+              file_facts(folder,(evidence/'response.bin').relative_to(folder).as_posix())['摘要值'],
+              'NEW_FETCH 请求、响应或核验材料不一致')
     plan=read(_guard_path(folder/'plan.json'))
     check(plan['开始']<=row['公布']<=plan['基准日'] and
           (row['状态'] not in ('现行有效','有效','部分修改') or

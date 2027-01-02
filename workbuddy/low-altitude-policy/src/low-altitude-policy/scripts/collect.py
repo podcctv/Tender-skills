@@ -176,7 +176,7 @@ def _collect_analyze(rows,previous,sim,bounds):
                     (not bounds or bounds[0]<=event['date']<=bounds[1]),'公告时点或范围待核')
                 _pulse_private(event)
                 gov[k]=event
-                record['处置']='政府采购已解析'
+                record['处置']='地方结果表已解析待核' if event.get('unverified') else '政府采购已解析'
                 continue
             if kind=='公告列表':
                 hits=_collect_listing(x['content'])
@@ -271,7 +271,10 @@ def _collect_refresh(store,source,bounds=None,origin='手工复盘',journal=None
             _board_check(len({_fp(i) for i in identity})==len(identity),'输入含重复观察，先按原记录去重')
             docs=[x['id'] for x in rows if x['kind'] in ('采购','公告列表','政府采购')]
             _board_check(len(set(docs))==len(docs),'同一原址仅传一份最新响应，旧版另存')
-            return scope,rows,_fp([scope,identity,bounds,origin,journal])
+            fingerprint=[scope,identity,bounds,origin,journal]
+            if any(v['kind']=='政府采购' and _govproc_award_url(v['url']) for v in rows):
+                fingerprint.append(_govproc_award_adapter)
+            return scope,rows,_fp(fingerprint)
         scope,rows,source_key=load()
         sim=scope['虚构示例'];day=max(x['day'] for x in rows)
         prev=None;feedback=[];last={}
@@ -302,6 +305,8 @@ def _collect_refresh(store,source,bounds=None,origin='手工复盘',journal=None
                  允许自动维护=False,允许自动派单=False,允许自动归档=False,允许据此结案=False)
             summary.update(政府采购本期解析数=len(gov),政府采购未解析数=len(proc['未解析']),政府采购项目数=len(proc['项目']),
                            政府采购待核项目数=sum(x['status']=='待核' for x in proc['项目']))
+            if any(v.get('unverified') for v in gov.values()):
+                summary['政府采购本期表格待核数']=sum(bool(v.get('unverified')) for v in gov.values())
             write(root/'政府采购.json',proc)
             write(root/'观测时序.json',stamps)
             signals=read(root/'学习'/'逐项处理.json')

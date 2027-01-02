@@ -6475,6 +6475,7 @@ def main():
     _intake_parser(sub)
     _cycle_parser(sub)
     _briefing_parser(sub)
+    _acq_parser(sub)
     _reconcile_parser(sub)
     ui=sub.add_parser('offline-ui',help='使用已验证的内置 Chromium 离线核验本机报告')
     for arg in ('html','node','core','chromium'):
@@ -6501,7 +6502,12 @@ def main():
         elif a.cmd=='learn':info=_learn_run(a)
         elif a.cmd=='trace':info=_trace_run(a)
         elif a.cmd=='market':info=_market_run(a)
-        elif a.cmd=='browser':info=_browser_run(a)
+        elif a.cmd=='browser':
+            info=_browser_run(a)
+            if a.action=='capture' and not info['成功']:code=3
+        elif a.cmd=='acquire':
+            info=_acq_run(a)
+            if a.action=='run' and not info['有可读结果']:code=3
         elif a.cmd=='columns':info=_columns_run(a)
         elif a.cmd=='scenes':info=_scenes_run(a)
         elif a.cmd=='pulse':info=_pulse_run(a)
@@ -6550,18 +6556,18 @@ def main():
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
         if a.cmd in ('cycle','intake') and a.action in ('next','take','record','release','lookup'):_capture_error(a,e)
-        elif a.cmd not in ('briefing','cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
+        elif a.cmd not in ('acquire','briefing','cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_'),('daymetrics','_daymetrics_'),('dayruns','_dayruns_'),('pilot','_pilot_'),('briefing','_briefing_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic',('_fetchpublic_','_real_')),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_'),('daymetrics','_daymetrics_'),('dayruns','_dayruns_'),('pilot','_pilot_'),('briefing','_briefing_'),('acquire','_acq_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
     # The two modules share the same globals in the release artifact.
     for entry in (_solo_run,_intake_run,_cyclesearch_run,_cycle_run,_newdoc_prepare):
-        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_','_pilot_','_daymetrics_','_dayruns_'))})
+        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_','_pilot_','_daymetrics_','_dayruns_','_acq_'))})
 _local_coordination()
 # bundle:coordination:end
 

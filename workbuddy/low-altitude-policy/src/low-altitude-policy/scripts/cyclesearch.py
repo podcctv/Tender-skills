@@ -169,7 +169,13 @@ def _cyclesearch_run(a,binding,job,order,folder,view):
                   '指令或本机输入有变化，请先对账')
             m=_intake_list(folder,binding,job,order)
             remote=_intake_remote(folder,a,binding,state,job,rows)
-            return {**base,**_newdoc_lookup(folder,binding,job,m,slot,a.candidate,remote)}
+            answer={**base,**_newdoc_lookup(folder,binding,job,m,slot,a.candidate,remote)}
+            if getattr(a,'fetch_pdf',False) and answer['可核对主件']:
+                answer.update(_acq_primary(a,folder,binding,job,order,rows,m,slot,lease))
+            elif (_newdoc_fetchmark(m,slot['采集号']).exists() or
+                  (folder/'evidence'/('fetch-'+slot['采集号'])).exists()):
+                answer.update(可核对主件=False,状态='本票已有取数记录，核原请求和本地凭据，不再下载')
+            return answer
         entry,marker,discovery=_cyclesearch_commit(root,binding,job,order,folder,a,plan,data,slot,team,key)
         base.update(discovery)
         base.update(已登记=True,尝试记录号=entry['记录号'],快照号=marker,结果=entry['结果'],

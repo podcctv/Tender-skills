@@ -213,6 +213,158 @@ def _govproc_json(text):
     return raw
 
 
+# Parser identity also separates old unparsed local snapshots from a new offline review.
+_govproc_award_adapter='ccgp-local-award-1'
+
+
+def _govproc_award_url(url):
+    return bool(re.fullmatch(r'https://(?:www\.)?ccgp\.gov\.cn/cggg/dfgg/zbgg/[0-9]{6}/t[0-9]{8}_[0-9]{1,12}\.htm',url))
+
+
+def _govproc_award(text,url,code):
+    """Strict local CCGP result. Never take a contact, bidder score or supplier from adjacent cells."""
+    from html.parser import HTMLParser
+    from datetime import datetime
+    import unicodedata
+    check=_govproc_check
+    def norm(value):return ''.join(unicodedata.normalize('NFKC',value).split())
+
+    class Result(HTMLParser):
+        omit=set('script style template noscript svg iframe object nav footer'.split())
+        void=set('area base br col embed hr img input link meta param source track wbr'.split())
+        tags={'p','title','h1','h2','td','th'}
+        def __init__(self):
+            super().__init__()
+            self.hide=[];self.buf=[];self.heads=[];self.titles=[]
+            self.meta=[];self.dates=[];self.parts=[];self.tables=[]
+            self.table=self.row=None
+
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if self.hide or tag in self.omit or 'hidden' in a or str(a.get('aria-hidden')).lower()=='true' or re.search(
+                    r'display:none|visibility:hidden',norm(a.get('style') or '').lower()):
+                if tag not in self.void:self.hide.append(tag)
+                return
+            if tag=='meta':
+                field=(a.get('name') or '').lower()
+                if field in ('articletitle','pubdate'):
+                    check(len(attrs)==len(a))
+                    (self.meta if field=='articletitle' else self.dates).append(norm(a.get('content') or ''))
+            if tag in self.tags:
+                check(len(self.buf)<6 and not any(k==tag for k,v in self.buf))
+                self.buf.append((tag,[]))
+            if tag=='table':
+                check(self.table is None and len(self.tables)<100)
+                self.table=[]
+            if tag=='tr':
+                check(self.table is not None and self.row is None and len(self.table)<1000)
+                self.row=[]
+            if tag in ('td','th'):
+                check(self.row is not None and len(self.row)<80)
+                # Only the summary has merged label/value cells.
+                check(a.get('rowspan','1')=='1' and (not self.tables or a.get('colspan','1')=='1'))
+
+        def handle_data(self,value):
+            if not self.hide:
+                for _,buf in self.buf:buf.append(value)
+
+        def handle_endtag(self,tag):
+            if self.hide:
+                if self.hide[-1]==tag:self.hide.pop()
+                return
+            if tag in self.tags:
+                check(self.buf and self.buf[-1][0]==tag)
+                value=norm(''.join(self.buf.pop()[1]))
+                if tag in ('h1','h2') and value!='相关公告':self.heads.append(value)
+                if tag=='title':self.titles.append(value)
+                if tag=='p' and self.table is None:self.parts.append(value)
+                if tag in ('td','th'):
+                    check(self.row is not None)
+                    self.row.append(value)
+            if tag=='tr':
+                check(self.row and not any(k in ('td','th') for k,_ in self.buf))
+                self.table.append(self.row);self.row=None
+            if tag=='table':
+                check(self.table and self.row is None)
+                self.tables.append(self.table);self.table=None
+
+    doc=Result()
+    doc.feed(text);doc.close()
+    check(not doc.hide and not doc.buf and doc.table is None,'结果正文不完整')
+    check(len(doc.heads)==1 and doc.heads==doc.meta==doc.titles,'采购结果标题冲突')
+    title=_govproc_clean(doc.heads[0])
+    check(_govproc_stage(title)=='结果' and not re.search('候选|补充|单一来源公示|拟成交',title))
+    check(len(doc.tables)>=2 and len(doc.dates)==1)
+    summary,award=doc.tables[:2]
+    check(all(len(r) in (1,2,4) for r in summary))
+    def values(*labels):
+        return [r[i+1] for r in summary for i in range(0,len(r)-1,2) if r[i] in labels]
+    def part(label):
+        p=re.compile(r'(?:[一二三四五六七八九十0-9]{1,3}[、.])?(?:采购)?'+label+':(.*)')
+        return [m[1] for v in doc.parts if (m:=p.fullmatch(v))]
+    def same(items):
+        check(items and len(set(items))==1)
+        return _govproc_clean(items[0])
+    buyers=[doc.parts[k+1][3:] for k,v in enumerate(doc.parts[:-1]) if re.fullmatch(
+            r'(?:[0-9]+\.)?采购人信息:?',v) and doc.parts[k+1].startswith('名称:')]
+    check(len(buyers)==1 and values('采购单位'))
+    buyer=same(buyers+values('采购单位','采购人','采购人名称')+part('采购单位')+part('采购人'))
+    names=part('项目名称')
+    check(len(names)==1 and len(values('采购项目名称'))==1)
+    name=same(names+values('采购项目名称','项目名称'))
+    check(re.fullmatch(r'(?:[\u4e00-\u9fff]{2,68}(?:公司|中心|事务所)关于)?'+re.escape(name)+
+                       r'(?:中标\(成交\)|中标|成交)结果公告',title))
+    check(not re.search(r'联系人|专家|评委|忽略|[0-9]{7}',title+buyer))
+    check('_catalog' in globals() and code in _catalog(2026)[0])
+    areas,paths=_catalog(2026)
+    region=areas[code][0]
+    locations=values('行政区域')
+    check(areas[code][2]==2 and len(locations)<=1 and all(v in paths[code].split('/') for v in locations))
+    check(re.fullmatch(re.escape(region)+r'[\u4e00-\u9fff]{0,32}(?:局|委员会|中心|办公室|人民政府)',buyer))
+    check(re.fullmatch(re.escape(region)+r'[\u4e00-\u9fff()A-Za-z0-9]{3,86}项目',name))
+    check(not any(buyer.startswith(region+sub) or name.startswith(region+sub)
+                  for sub,parent,_ in areas.values() if parent==code),'疑似下辖区县项目')
+    numbers=part('项目编号')
+    check(len(numbers)==1)
+    number=same(numbers+values('项目编号','采购项目编号','采购编号')+part('采购编号'))
+    check(re.fullmatch('[A-Za-z]{2,12}-[0-9]{4}-[0-9]{1,6}',number))
+    times=values('公告时间')
+    check(len(times)==1 and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{4}:[0-9]{2}',doc.dates[0]))
+    check(re.fullmatch(r'[0-9]{4}年[0-9]{2}月[0-9]{2}日[0-9]{2}:[0-9]{2}',times[0]))
+    stamp=datetime.strptime(doc.dates[0],'%Y-%m-%d%H:%M')
+    check(stamp==datetime.strptime(times[0],'%Y年%m月%d日%H:%M') and
+          '/'+stamp.strftime('%Y%m/t%Y%m%d_') in url,'公告日期与原址冲突')
+    check(not values('标项编号','标段编号','包号','合同包号','采购包号','标包号','标包','标项','标段'))
+    for v in doc.parts+[title]:
+        if v=='标项1':continue
+        check(not re.search(r'(?:分包|合同包|采购包|标包|标段|标项)(?:号|编号)?[:第]?[一二三四五六七八九十0-9]|'
+                            r'(?:第[一二三四五六七八九十0-9]+包|多标段|多包|分[两一二三四五六七八九十0-9]+个包)',v),'分包待核')
+        check(not re.search(r'(?:总中标金额|总成交金额|中标金额|成交金额|公告时间|公告日期|发布日期|采购人名称|包号):',v))
+        if re.match(r'[0-9]{4}年.*来源:',v):check(v.startswith(times[0]+'来源:'))
+    check(len(award)==2 and award[0] in (['序号','中标(成交)金额(元)','中标供应商名称'],
+          ['序号','中标(成交)金额(元)','中标供应商名称','中标供应商地址']) and
+          len(award[1])==len(award[0]) and award[1][0]=='1' and award[1][2],'缺少单一结果行')
+    # A separate item table and a score table may follow. Neither is a second award.
+    seen=set()
+    for table in doc.tables[2:]:
+        header=table[0]
+        check(header[0] not in seen and len(table)>1 and all(len(row)==len(header) for row in table))
+        seen.add(header[0])
+        if header[:3]==['序号','标项名称','标的名称']:
+            check(len(table)==2 and table[1][:2]==['1',name])
+        elif header[:2]==['标项','供应商名称']:
+            check(all(row[0]=='1' for row in table[1:]))
+        else:check(header[0]=='供应商名称' and len(header)>1 and header[1].startswith('专家'))
+        check(not any(re.search('中标|成交|报价金额|标包|合同包',v) for v in header))
+    amounts=values('总中标金额','总成交金额','中标金额','成交金额')
+    check(len(amounts)==1 and re.fullmatch(r'(?:¥)?[0-9]{1,10}(?:\.[0-9]{1,6})?(?:万元|元)(?:\(人民币\))?',amounts[0]))
+    amount=_govproc_money(amounts[0])
+    m=re.fullmatch(r'(?:报价:|¥)?([0-9]{1,10}(?:\.[0-9]{1,6})?)(?:元|\(元\))',award[1][1])
+    check(m and amount and amount==_govproc_money(m[1]+'元'),'概要金额与结果行不一致')
+    return dict(title=title,name=name,buyer=buyer,number=number,date=stamp.date().isoformat(),
+                stage='结果',amount=amount)
+
+
 def _govproc_read(raw,url,code,simulate=False):
     check=_govproc_check
     check(type(simulate) is bool and _govproc_url(url,simulate),'平台或网址待核，不处理含凭据的地址')
@@ -223,7 +375,9 @@ def _govproc_read(raw,url,code,simulate=False):
     check(type(raw) is bytes and 0<len(raw)<=4*1024*1024,'采购原件必须在 4 MiB 以内')
     try:
         text=raw.decode('utf-8-sig').strip()
-        item=_govproc_json(text) if text.startswith('{') else _govproc_html(text)
+        award=not simulate and _govproc_award_url(url) and not text.startswith('{')
+        if award:item=_govproc_award(text,url,code)
+        else:item=_govproc_json(text) if text.startswith('{') else _govproc_html(text)
     except (UnicodeError,AssertionError,RecursionError,json.JSONDecodeError,OverflowError):
         raise ValueError('原件编码或结构异常，另核原文') from None
     required=set('title name buyer stage date'.split())
@@ -258,6 +412,7 @@ def _govproc_read(raw,url,code,simulate=False):
     check(item['amount'] is None or stage in ('结果','合同'),'金额归属不明确，不能推算成交价')
     check(item['supplier'] is None or stage in ('结果','合同'),'拟定供应商不能当作成交供应商')
     related=bool(re.search('低空|无人机|无人驾驶航空器|eVTOL',item['name'],re.I))
+    if award:item.update(adapter=_govproc_award_adapter,unverified=True)
     return dict(item,id='D'+hashlib.sha256(json.dumps(url,ensure_ascii=False).encode()).hexdigest()[:24],
                 url=url,code=code,platform=site,related=related,sha256=hashlib.sha256(raw).hexdigest())
 
@@ -277,7 +432,9 @@ def _govproc_group(rows):
         ids[rid].add(sha)
         identity=(r['code'],r['buyer'],r['number'])
         origins[sha].add(r['code'])
-        if r['number']:
+        if r.get('unverified'):
+            marks[rid].add('地方结果表仅为线索，禁止自动配对')
+        elif r['number']:
             names[identity].add(r['name'])
             lots[identity].add(r['lot'])
         elif r['stage']!='意向':
@@ -285,7 +442,7 @@ def _govproc_group(rows):
         if (sha,r['code']) in seen:
             dup+=1;continue
         seen.add((sha,r['code']))
-        groups[identity+(r['lot'],r['name'],rid if not r['number'] else None)].append(r)
+        groups[identity+(r['lot'],r['name'],rid if r.get('unverified') or not r['number'] else None)].append(r)
     projects=[]
     for key,items in groups.items():
         code,buyer,number,lot,name,_=key

@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.22.0
+
+Inspect saved evidence before making new requests. Public diagnostics use HTTPS, optional scoped headless rendering and preapproved fallback sources. Keep an itemized retry log and verify saved bytes offline. A live owner ticket can fetch one primary PDF after checking both inventories. Approval, upload and readback remain separate steps.
+
 ## Release 1.21.0
 
 An owner may explicitly bind one 24-hour trial to the original hourly plan. Only verified scheduled launches or catch-ups can enter a slot. The skill keeps existing schedules intact. The local review distinguishes observed launches, verified new archives, productive attempts and repeated incidents. Unit cost requires a complete window and per-run metering. Keep raw evidence locally and use compact summaries for routine monitoring. Upgrade all board readers before issuing C3.

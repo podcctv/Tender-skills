@@ -31,7 +31,11 @@ def _cycle_parser(sub):
         if action=='record':
             p.add_argument('--record',required=True)
             p.add_argument('--discovery')
-        if action=='lookup':p.add_argument('--candidate',required=True)
+        if action=='lookup':
+            p.add_argument('--candidate',required=True)
+            p.add_argument('--fetch-pdf',action='store_true')
+            p.add_argument('--detail')
+            p.add_argument('--detail-sha256')
         if action=='day':
             for key in ('history','schedule','usage','out'):p.add_argument('--'+key,type=Path,required=key=='schedule')
         if action=='export':
