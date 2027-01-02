@@ -94,9 +94,9 @@ def _cyclesearch_stamp(folder):
 
 
 def _cyclesearch_run(a,binding,job,order,folder,view):
-    """No network calls. WorkBuddy fetches only after a successful take and writes new evidence."""
+    """A successful take is required for live retrieval or a new evidence entry."""
     check=_board_check
-    check(a.action in ('take','record','release','lookup') and order and order['结果']=='连续采集',
+    check(a.action in ('take','record','release','lookup','scout','qualify') and order and order['结果']=='连续采集',
           '本轮没有连续采集授权')
     is_release=a.action=='release'
     label=view.get('下一编号','')
@@ -162,13 +162,18 @@ def _cyclesearch_run(a,binding,job,order,folder,view):
             for x in window['检索调度']['明细']),
               '当前可执行项或快照已变化，禁止跨号登记')
         check(call('confirm',ticket)['状态']=='获准','栏目租约无效，拒绝登记')
-        if a.action=='lookup':
+        if a.action in ('lookup','scout','qualify'):
+            # Confirm can extend until across a second boundary. Read that same owner's new deadline.
+            lease=_cyclesearch_lease(root,team,key)
+            check(lease and lease[0]==slot['持有摘要'],'栏目授权已变更，禁止继续取件')
             rows=board_read(a.sheet)
             state=_board_state(rows,binding['表标识'])
             check(_order_current(state,job)==order and _cyclesearch_stamp(folder)==slot['输入摘要'],
                   '指令或本机输入有变化，请先对账')
             m=_intake_list(folder,binding,job,order)
             remote=_intake_remote(folder,a,binding,state,job,rows)
+            if a.action in ('scout','qualify'):
+                return {**base,**_city_run(a,folder,binding,job,order,rows,m,slot,lease,remote)}
             answer={**base,**_newdoc_lookup(folder,binding,job,m,slot,a.candidate,remote)}
             if getattr(a,'fetch_pdf',False) and answer['可核对主件']:
                 answer.update(_acq_primary(a,folder,binding,job,order,rows,m,slot,lease))

@@ -60,6 +60,7 @@ def _discovery_portal(raw, p):
                     url = urljoin(p['详情链接'], href.strip())
                     path = unquote(urlsplit(url).path)
                     if re.search(r'\.(?:pdf|docx?|xlsx?|zip|ofd)$', path, re.I):files.add(url)
+                    if '/document/download?' in url:files.add(url)
                     if url == p['原文链接']:
                         _board_check(not re.search('附件|附表|附录|汇编|合订|公报|gazette',path,re.I), label)
                         targets.add(url)
@@ -75,6 +76,8 @@ def _discovery_portal(raw, p):
     parser.feed(html)
     parser.close()
     _board_check(targets and not files-targets, label)
+    if '/document/download?' in p['原文链接']:
+        _board_check(_acq_text(raw,p['详情链接'])==[p['原文链接']],label)
     visible = _discovery_clean(''.join(text))
     _board_check(not re.search(r'附件[0-9一二三四五六七八九十]|附表|附录|征求意见稿|仅供参考|内部资料|不予公开|不公开', visible),
                  'NEW_CONTAINER 详情页提示另有资料或受限，须单独核对')
@@ -223,12 +226,13 @@ def _discovery_identity(p, area, html, pages, plan):
           not re.search(r'已废止|部分废止|部分修改|已修改|已失效|已过期|已届满|已修订|停止执行|尚未生效|'
                         r'(?:有效性|效力状态|文件效力|时效性|文件状态):?(?:无效|失效|过期|废止|待核|拟废止)',html),
           'NEW_VALIDITY 缺正式现行效力标记，或页面有变更提示')
-    def pattern(day):
-        return fr'{day.year}(?:年|[-./])0?{day.month}(?:月|[-./])0?{day.day}(?:日|(?!\d))'
+    def pattern(day,stamp=False):
+        tail=r'(?:日|(?=(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![:\d]))|(?!\d))' if stamp else r'(?:日|(?!\d))'
+        return fr'{day.year}(?:年|[-./])0?{day.month}(?:月|[-./])0?{day.day}{tail}'
     start, end = iso(plan['开始']), iso(plan['基准日'])
     pub, applied, limit = iso(p['公布']), iso(p['施行']), iso(p['届满']) if p['届满'] else None
     check(start and end and pub and applied and start <= pub <= end and applied <= end
-          and re.search(r'(?:发[布文]|公[布开])(?:日期|时间)?:?'+pattern(pub),html)
+          and re.search(r'(?:发[布文]|公[布开])(?:日期|时间)?:?'+pattern(pub,True),html)
           and (re.search(pattern(applied)+r'(?:之日)?起?(?:施行|实施|生效|试行|执行)',full) or
                pub == applied and re.search(r'自(?:公布|发布)(?:之日|日)起(?:施行|实施|生效|试行|执行)',full))
           and (bool(limit and limit >= end and re.search(r'(?:有效期至|有效期截止至|施行至|执行至|至)'+pattern(limit),full)) if p['届满']

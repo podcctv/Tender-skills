@@ -3428,6 +3428,8 @@ def _policy_url(value):
                 or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*gov\.cn', host)
                 or url.port not in (None, 443 if url.scheme == 'https' else 80)):
             raise ValueError(error)
+        if host=='jtj.sx.gov.cn' and url.path.endswith('/document/download'):
+            return _real_gateway(value,'https://jtj.sx.gov.cn/')
         # Only stable document identifiers may take part in the URL.
         pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True,
                           errors='strict', max_num_fields=12)
@@ -6562,12 +6564,12 @@ def main():
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic',('_fetchpublic_','_real_')),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_'),('daymetrics','_daymetrics_'),('dayruns','_dayruns_'),('pilot','_pilot_'),('briefing','_briefing_'),('acquire','_acq_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic',('_fetchpublic_','_real_')),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_'),('daymetrics','_daymetrics_'),('dayruns','_dayruns_'),('pilot','_pilot_'),('briefing','_briefing_'),('acquire','_acq_'),('municipal','_municipal_'),('pdfproof','_pdfproof_'),('closure','_closure_'),('cityflow','_city_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
     # The two modules share the same globals in the release artifact.
-    for entry in (_solo_run,_intake_run,_cyclesearch_run,_cycle_run,_newdoc_prepare):
-        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_','_pilot_','_daymetrics_','_dayruns_','_acq_'))})
+    for entry in (_solo_run,_intake_run,_cyclesearch_run,_cycle_run,_newdoc_prepare,_discovery_check,_acq_run):
+        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_','_pilot_','_daymetrics_','_dayruns_','_acq_','_municipal_','_pdfproof_','_closure_','_city_'))})
 _local_coordination()
 # bundle:coordination:end
 

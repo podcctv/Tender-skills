@@ -3,9 +3,9 @@
 
 def _cycle_parser(sub):
     cmds=sub.add_parser('cycle',help='按负责人核定范围跨轮续查、按序消化已核主件').add_subparsers(dest='action',required=True)
-    for action in ('preview','stage','next','report','take','record','release','lookup','export','day','daytest','selftest','newtest'):
+    for action in ('preview','stage','next','report','take','record','release','lookup','export','day','daytest','selftest','newtest','closure','citytest','scout','qualify','screen'):
         p=cmds.add_parser(action,allow_abbrev=False)
-        if action in ('selftest','newtest','daytest'):continue
+        if action in ('selftest','newtest','daytest','citytest'):continue
         for name in ('workspace','sheet','facts','folder','snapshot'):
             p.add_argument('--'+name,type=Path,required=True)
         for name in ('task','head'):p.add_argument('--'+name,required=True)
@@ -25,12 +25,25 @@ def _cycle_parser(sub):
             p.add_argument('--out',type=Path,required=True)
             p.add_argument('--human',action='store_true',required=True)
             p.add_argument('--expect',required=True)
-        if action in ('next','take','record','release','lookup'):
+        if action in ('next','take','record','release','lookup','scout','qualify'):
             p.add_argument('--run',required=True)
         if action=='next':p.add_argument('--plan',action='store_true')
         if action=='record':
             p.add_argument('--record',required=True)
             p.add_argument('--discovery')
+        if action=='screen':
+            p.add_argument('--entry',required=True)
+            p.add_argument('--input',type=Path,required=True)
+            p.add_argument('--sha256',required=True)
+        if action=='scout':
+            p.add_argument('--entry',required=True)
+            p.add_argument('--live',action='store_true',required=True)
+            p.add_argument('--allow-gateway',action='store_true')
+            for k in ('node','core','chromium'):p.add_argument('--'+k,type=Path)
+        if action=='qualify':
+            p.add_argument('--pdftotext',type=Path,required=True)
+            p.add_argument('--confirm-public',action='store_true')
+            p.add_argument('--expect')
         if action=='lookup':
             p.add_argument('--candidate',required=True)
             p.add_argument('--fetch-pdf',action='store_true')
@@ -264,6 +277,7 @@ def _cycle_dispatch(view,win,left):
 
 def _cycle_run(a):
     if a.action=='selftest':return _cycle_selftest()
+    if a.action=='citytest':return _city_selftest()
     if a.action=='newtest':return _newdoc_selftest()
     if a.action=='daytest':return _pilot_selftest()
     binding=_auto_identity(a,inspect_only=True)
@@ -279,16 +293,19 @@ def _cycle_run(a):
     order=_order_current(state,job)
     check(not _solo_paused(state,job),'负责人已暂停')
     stage=a.action in ('preview','stage')
-    check(stage or (order and order['结果']=='连续采集'),'未见连续指令')
+    check(stage or a.action=='screen' or (order and order['结果']=='连续采集'),'未见连续指令')
     left=_intake_context(a,binding,job,order,rows,folder)
     remote=_intake_remote(folder,a,binding,state,job,rows)
     gaps=_solo_attempts(folder)
-    m=None if stage else _intake_list(folder,binding,job,order)
+    m=None if stage or a.action=='screen' else _intake_list(folder,binding,job,order)
     scan=_newdoc_scan(folder,job,gaps,m or {})
     base=dict(任务号=a.task,任务头=a.head,历史缺证数=len(gaps),实物数=len(remote['实物']),索引数=len(remote['索引']),
               未入索引数=len(remote['未登记']),未决传输数=len(remote['未决']),允许上传=False,允许直接写表=False,
               总表已更改=False,允许自动验收=False,允许提交=False,允许采集=False)
+    if a.action=='screen':return {**base,**_city_screen(a,folder,job,remote)}
     if stage:return _cycle_stage(a,binding,job,folder,rows,state,base,remote,gaps,scan)
+    if a.action=='closure':
+        return {**base,**_closure_report(folder,binding,job,order,m,state,remote,scan,rows)}
     if a.action=='export':
         return {**base,**_newdoc_export(folder,binding,job,order,m,state,remote,scan,rows,a)}
     pins={p['版本号'] for p in m['清单']}
@@ -306,7 +323,7 @@ def _cycle_run(a):
                              索引记录号=details[n['版本号']].get('登记号','')) if n['版本号'] else n for n in m['新件明细']]
         view['新件已复验']=sum(n.get('归档状态')=='已复验' for n in view['新件明细'])
         view['新件统计']=dict(Counter(n.get('归档状态',n['状态']) for n in view['新件明细']))
-    if a.action in ('take','record','release','lookup'):
+    if a.action in ('take','record','release','lookup','scout','qualify'):
         return {**base,**_cyclesearch_run(a,binding,job,order,folder,view)}
     if a.action=='day':return _pilot_report(a,folder,binding,job,order,m,view,rows,base)
     if a.action=='report':

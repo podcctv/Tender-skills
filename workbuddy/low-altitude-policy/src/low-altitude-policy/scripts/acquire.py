@@ -8,9 +8,15 @@ _acq_caac_sha='f555b820a653b19f7400724ee9d9883babd9295bc067ecfeaaaee54572858f10'
 
 def _acq_parser(sub):
     modes=sub.add_parser('acquire',help='按公开清单串行取数、受限补查、独立复核').add_subparsers(dest='action',required=True)
-    for name in ('selftest','inspect','sample','plan','run','verify'):
+    for name in ('selftest','inspect','shortlist','sample','plan','run','verify'):
         p=modes.add_parser(name,allow_abbrev=False)
         if name=='selftest':continue
+        if name=='shortlist':
+            p.add_argument('--input',type=Path,required=True)
+            p.add_argument('--sha256',required=True)
+            p.add_argument('--page',required=True)
+            p.add_argument('--kind',choices=('栏目','详情'),required=True)
+            continue
         if name=='inspect':
             p.add_argument('--input',type=Path,required=True)
             p.add_argument('--sha256',required=True)
@@ -230,7 +236,12 @@ def _acq_primary(a,folder,binding,job,order,rows,m,slot,lease):
     info=read(_evidencecare_path(folder/a.candidate))
     _newdoc_precheck(m,info)
     url=info['原文链接']
-    _real_url(info['详情链接']);_real_url(url)
+    _real_url(info['详情链接'])
+    gateway='/document/download?' in url
+    if gateway:
+        _board_check(a.action=='scout' and a.allow_gateway,'本票未批准此网关')
+        _real_gateway(url,info['详情链接'])
+    else:_real_url(url)
     check=_board_check
     check(a.detail and a.detail_sha256 and urlsplit(url).netloc in m['来源主机']
           and urlsplit(info['详情链接']).netloc in m['来源主机'],'缺详情路径、摘要或非核准地址')
@@ -250,7 +261,7 @@ def _acq_primary(a,folder,binding,job,order,rows,m,slot,lease):
     path.mkdir(mode=0o700,exist_ok=False)
     write(path/'请求.json',note)
     evidence=path/'response.bin'
-    note=_real_get(url,evidence)
+    note=_real_get(url,evidence,gateway_page=info['详情链接']) if gateway else _real_get(url,evidence)
     valid=_acq_pdf(evidence,note) and note['响应字节']<=24*1024**2
     result=dict(已发起下载=True,已取得原件=valid,允许上传=False,已登记=False,下载核对=note,
                 下一步='按实物逐页核验，再由 cycle record 留证' if valid else _acq_failure(note['状态']))
@@ -526,6 +537,7 @@ def _acq_execute(a,obj,plan,held,seen,prior):
 
 
 def _acq_run(a):
+    if a.action=='shortlist':return _city_shortlist(a)
     if a.action=='selftest':
         test=dict(目标='测试',kind='详情',keyword='低空试点')
         url='https://public.example.gov.cn/art/2026/art_8.html'

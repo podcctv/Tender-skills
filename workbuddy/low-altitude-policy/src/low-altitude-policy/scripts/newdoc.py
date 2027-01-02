@@ -102,6 +102,7 @@ def _newdoc_check(folder,job,m,attempt,packet,vid):
               and packet['摘要值']==proof['下载核对']['摘要']==proof['摘要值']==
               file_facts(folder,(evidence/'response.bin').relative_to(folder).as_posix())['摘要值'],
               'NEW_FETCH 请求、响应或核验材料不一致')
+    _city_recheck(folder,m,attempt,packet)
     plan=read(_guard_path(folder/'plan.json'))
     check(plan['开始']<=row['公布']<=plan['基准日'] and
           (row['状态'] not in ('现行有效','有效','部分修改') or
