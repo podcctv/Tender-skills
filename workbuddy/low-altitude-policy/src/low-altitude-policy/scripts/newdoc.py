@@ -205,7 +205,7 @@ def _newdoc_export(folder,binding,job,order,m,state,remote,scan,rows,a):
         for cmd in rows:
             if (cmd['类型']!='指令' or cmd['结果']!='连续采集' or
                 any(cmd[k]!=job[k] for k in ('任务号','轮次','执行端')) or
-                not json.loads(cmd['数据'])['对象'].startswith('C2-')):continue
+                not json.loads(cmd['数据'])['对象'].startswith(('C2-','C3-'))):continue
             sealed=_intake_list(folder,binding,job,cmd)
             history.append((cmd,sealed,_newdoc_scan(folder,job,gaps,sealed)))
     added=[]

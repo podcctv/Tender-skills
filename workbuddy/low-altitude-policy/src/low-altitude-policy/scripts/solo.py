@@ -286,6 +286,12 @@ def _solo_guard(con,binding,job,rows,checkpoint,a):
                      '批量指令仅接受依序核准的单件操作')
         _intake_live(con,binding,job,active,a.auto_run,a.action=='upload')
         manifest=_intake_list(Path(checkpoint['批次目录']),binding,job,active)
+        if a.action=='upload' and active['结果']=='连续采集':
+            if '试点' in manifest:
+                _board_check(not _pilot_restricted(con,active,a.auto_run),'当前只允许核对原票')
+            now=_board_time()
+            ok,end=_cycle_open(active,manifest,now)
+            _board_check(ok and (_board_deadline(end)-now).total_seconds()>120,'归档指令剩余时间不足')
         _board_check(any(p['版本号']==a.batch_version and p['摘要值']==a.key for p in manifest['清单']),
                      '不在本轮批量指令内')
         return

@@ -35,7 +35,8 @@ def _order_payload(job,mode,target,issue):
                  (not issue or re.fullmatch('E[0-9a-f]{32}',issue)),'对象或异常号格式不符')
     if mode=='连续采集':
         _board_check(job['状态']=='执行中' and job['地区']!='统筹' and not issue and
-                     re.fullmatch(r'(?:C1|C2-(?:[1-9]|1[0-9]|20))-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}@[a-f0-9]{64}',target),
+                     (not target.startswith('C3-') or target.split('@')[0].endswith('-24')) and
+                     re.fullmatch(r'(?:C1|C[23]-(?:[1-9]|1[0-9]|20))-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}@[a-f0-9]{64}',target),
                      '连续采集仅接受已核定范围、限额与清单号')
     elif mode=='批量归档':
         _board_check(job['状态']=='执行中' and job['地区']!='统筹' and not issue and

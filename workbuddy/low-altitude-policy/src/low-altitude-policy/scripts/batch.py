@@ -5548,11 +5548,18 @@ def _auto_work(a,binding,rows,state,root,con):
         run=secrets.token_hex(16)
         _board_check(not con.execute('SELECT 1 FROM finished_runs WHERE scope=? AND lease=?',(scope,run)).fetchone()
                      and (not active or active[0]!=run),'本机运行号冲突，请重新巡检')
+        try:
+            admission=_pilot_admit(a,con,binding,state,run,now)
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,IndexError,OSError,RecursionError):
+            admission=dict(跳过试点=True,状态='试点计划、身份、运行记录或用量未核，保留原状')
+        if admission.get('跳过试点'):
+            return {**admission,'允许开工':False,'总表已更改':False,'允许上传':False,'允许自动验收':False}
         con.execute('INSERT OR REPLACE INTO runs VALUES (?,?,?)',(scope,run,epoch+1500))
     else:run=a.run
     if a.action in ('tick','resume'):
         con.execute('DELETE FROM grants WHERE scope=?',(scope,))
     summary={'运行号':run,'角色':binding['角色'],'成员名':binding['成员名'],'允许开工':False}
+    if a.action=='tick':summary.update(admission)
     if a.action=='issue':
         _board_current(state,binding['节点'],a.task,a.head)
         return {**summary,'状态':'异常已留存，等待总表回读','任务':state['现状'][a.task]}
@@ -5743,7 +5750,7 @@ def auto_run(a):
             return result
         with closing(_auto_journal(root,binding)) as con, con:
             result=_auto_work(a,binding,rows,state,root,con)
-            if result.get('重复结束'):return result
+            if result.get('重复结束') or result.get('跳过试点'):return result
             _ops_enrich(a,binding,state,con,result)
             if a.action=='tick' and result.get('运行号'):
                 # Anchor the exact tick input in the lease transaction, before any later client edits.
@@ -5786,7 +5793,8 @@ def auto_run(a):
                         result['归档提醒']='先刷新 collab plan 后逐件核对原上传回执和派生网页，核清前保留旧票，禁止移动或重传'
                 except (OSError,KeyError,ValueError,TypeError,AttributeError):
                     result['归档提醒']='查重历史异常，重读实物前禁止上传'
-            if result.get('批次目录') and result.get('快照号') and a.action in ('tick','resume','checkpoint'):
+            if (result.get('批次目录') and result.get('快照号') and a.action in ('tick','resume','checkpoint')
+                    and not _pilot_is(result.get('当前指令'))):
                 try:
                     where=Path(result['批次目录'])
                     task=result.get('任务') or state['现状'].get(a.task,{})
@@ -5818,6 +5826,8 @@ def auto_parser(sub):
     for key in ('table-id','space-id','folder-id','tab-id','initial-id','task','head','run','result','evidence','expect-scope','expect-snapshot'):
         p.add_argument('--'+key)
     p.add_argument('--budget',type=Path)
+    p.add_argument('--usage',type=Path)
+    p.add_argument('--pilot',action='store_true')
     p.add_argument('--pause-reason',choices='窗口不足 客户端限制 等待回执 网络异常 权限异常 证据冲突 网页转换待核 用户暂停'.split())
     p.add_argument('--cadence',choices=('native','hourly','staggered'))
     p.add_argument('--event',choices=('index','hint','submit','block','renew'))
@@ -6464,6 +6474,7 @@ def main():
     _solo_parser(sub)
     _intake_parser(sub)
     _cycle_parser(sub)
+    _briefing_parser(sub)
     _reconcile_parser(sub)
     ui=sub.add_parser('offline-ui',help='使用已验证的内置 Chromium 离线核验本机报告')
     for arg in ('html','node','core','chromium'):
@@ -6505,6 +6516,7 @@ def main():
         elif a.cmd=='solo':info=_solo_run(a)
         elif a.cmd=='intake':info=_intake_run(a)
         elif a.cmd=='cycle':info=_cycle_run(a)
+        elif a.cmd=='briefing':info=_briefing_run(a)
         elif a.cmd=='reconcile':info=_reconcile_run(a)
         elif a.cmd=='offline-ui':
             info=_offline_ui(a)
@@ -6531,24 +6543,25 @@ def main():
                 else:
                     if a.export:export(a.export,scope,rows,info)
                     if a.strict and info['提示数']:code=3
-        print(json.dumps(info,ensure_ascii=False,indent=2))
+        if a.cmd=='briefing':print(json.dumps(info,ensure_ascii=False,separators=(',',':')))
+        else:print(json.dumps(info,ensure_ascii=False,indent=2))
         return code
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,csv.Error) as e:
         if a.cmd=='checkup':
             par.error('只读核对失败。请核实绑定、权限、快照、时间和总表历史，保留原状态。类别 '+type(e).__name__)
         if a.cmd in ('cycle','intake') and a.action in ('next','take','record','release','lookup'):_capture_error(a,e)
-        elif a.cmd not in ('cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
+        elif a.cmd not in ('briefing','cycle','reconcile','intake','order','offline-ui','shelf','trace','market','browser','columns','scenes','pulse','rowcheck','stability','clientmap','evidencecare','efficiency','health','collect','radar','transfer'):_capture_error(a,e)
         par.error(str(e))
 # bundle:coordination:start
 # Source checkout only. The installer embeds these reviewed modules in this file.
 def _local_coordination():
     import runpy
-    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_')]:
+    for name,prefix in [('territory','_territory_'),('evidencecare','_evidencecare_'),('gapscan','_gap_'),('learning','_learn_'),('shelf','_shelf_'),('supply','_supply_'),('money','_money_'),('tenderflow','_tender_'),('flowview','_flowview_'),('trace','_trace_'),('priority','_priority_'),('marketarea','_marketarea_'),('deskview','_deskview_'),('market','_market_'),('browserproof','_browser_'),('columns','_columns_'),('scenes','_scenes_'),('pulse','_pulse_'),('rowcheck','_rowcheck_'),('depot','_depot_'),('stability','_stable_'),('clientmap','_clientmap_'),('efficiency','_efficiency_'),('operations','_ops_'),('health','_health_'),('notice','_notice_'),('tracking','_tracking_'),('feedback','_feedback_'),('transfer', '_transfer_'),('renewal', '_renewal_'),('govproc', '_govproc_'),('radar', '_radar_'),('collectview','_collectview_'),('collect','_collect_'),('fetchpublic','_fetchpublic_'),('selection','_selection_'),('order','_order_'),('solo','_solo_'),('intake',('_intake_','_unresolved_')),('retryqueue','_retryqueue_'),('cyclesearch','_cyclesearch_'),('cycle','_cycle_'),('reconcile','_reconcile_'),('discoverycheck','_discovery_'),('newdoc','_newdoc_'),('daymetrics','_daymetrics_'),('dayruns','_dayruns_'),('pilot','_pilot_'),('briefing','_briefing_')]:
         mod=runpy.run_path(str(Path(__file__).with_name(name+'.py')),init_globals={**globals(),'_board_time':lambda:_board_time()})
         globals().update({k:v for k,v in mod.items() if k.startswith(prefix)})
     # The two modules share the same globals in the release artifact.
     for entry in (_solo_run,_intake_run,_cyclesearch_run,_cycle_run,_newdoc_prepare):
-        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_'))})
+        entry.__globals__.update({k:v for k,v in globals().items() if k.startswith(('_intake_','_cycle_','_cyclesearch_','_unresolved_','_newdoc_','_pilot_','_daymetrics_','_dayruns_'))})
 _local_coordination()
 # bundle:coordination:end
 

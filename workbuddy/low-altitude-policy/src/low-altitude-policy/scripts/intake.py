@@ -410,6 +410,7 @@ def _intake_approve(binding,rows,row):
     root,_=_collab_home(readonly=True)
     folder=_checkup_db(root,'automation.sqlite3',lambda con:_intake_folder(con,binding,job))
     manifest=_intake_list(folder,binding,job,row)
+    if '试点' in manifest:_pilot_quiet(binding)
     if row['结果']=='连续采集':_cycle_approve(folder,binding,job,state,manifest,row)
     scan={item['版本号']:item for item in _selection_scan(folder,job,_solo_attempts(folder))}
     _board_check(all(_intake_match(p,scan.get(p['版本号'])) for p in manifest['清单']),

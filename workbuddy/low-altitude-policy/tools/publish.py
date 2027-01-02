@@ -210,7 +210,8 @@ def package_info():
         result = json.loads(test.stdout)
         ensure(result.get("离线通过") is True and result.get("虚构演练") is True,
                "发行包批量归档自检结果不符")
-        for family, check in (("cycle","selftest"), ("reconcile","selftest"), ("cycle","newtest")):
+        for family, check in (("cycle","selftest"), ("reconcile","selftest"), ("cycle","newtest"),
+                              ("cycle","daytest"), ("briefing","selftest")):
             sample = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8",
                                      str(stage / "scripts/batch.py"), family, check],
                                     cwd=home, env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),

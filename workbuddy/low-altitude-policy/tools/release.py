@@ -25,7 +25,7 @@ def packaged_sources():
     # assets and the CLI at build time without eval, runtime extraction or new dependencies.
     additions={'references/areas.csv','references/nav-zj.csv','scripts/opportunity.py','references/opportunity.md'}
     additions.update({'scripts/pagecheck.py','references/pagecheck.md'})
-    modules=('territory','evidencecare','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','depot','stability','clientmap','efficiency','operations','health','notice','tracking','feedback','transfer','renewal','govproc','radar','collectview','collect','fetchpublic','selection','order','solo','intake','retryqueue','cyclesearch','cycle','reconcile','discoverycheck','newdoc')
+    modules=('territory','evidencecare','gapscan','learning','shelf','supply','money','tenderflow','flowview','trace','priority','marketarea','deskview','market','browserproof','columns','scenes','pulse','rowcheck','depot','stability','clientmap','efficiency','operations','health','notice','tracking','feedback','transfer','renewal','govproc','radar','collectview','collect','fetchpublic','selection','order','solo','intake','retryqueue','cyclesearch','cycle','reconcile','discoverycheck','newdoc','daymetrics','dayruns','pilot','briefing')
     # The candidate filter is internal. Its user-facing instructions are in intake.md.
     guides=tuple(n for n in modules if n not in ('selection','retryqueue','cyclesearch','reconcile'))
     additions.update({'scripts/'+n+'.py' for n in modules}|{'references/'+n+'.md' for n in guides})

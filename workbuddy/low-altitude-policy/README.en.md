@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.21.0
+
+An owner may explicitly bind one 24-hour trial to the original hourly plan. Only verified scheduled launches or catch-ups can enter a slot. The skill keeps existing schedules intact. The local review distinguishes observed launches, verified new archives, productive attempts and repeated incidents. Unit cost requires a complete window and per-run metering. Keep raw evidence locally and use compact summaries for routine monitoring. Upgrade all board readers before issuing C3.
+
 ## Release 1.20.0
 
 The owner can explicitly authorize a limited number of newly found government PDFs from named hosts and search groups. WorkBuddy checks inventory before download, compares the official page and the original, and verifies the uploaded bytes and the shared index before counting a new archive. Existing instructions grant no additional authority. Idle cycles avoid unnecessary renewals and retain repeat counts for unchanged reminders. Upgrade all readers before issuing a C2 instruction.
