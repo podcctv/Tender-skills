@@ -3,9 +3,9 @@
 
 def _cycle_parser(sub):
     cmds=sub.add_parser('cycle',help='按负责人核定范围跨轮续查、按序消化已核主件').add_subparsers(dest='action',required=True)
-    for action in ('preview','stage','next','report','take','record','release','lookup','export','day','daytest','selftest','newtest','closure','citytest','scout','qualify','screen'):
+    for action in ('preview','stage','next','report','take','record','release','lookup','export','day','daytest','selftest','newtest','closure','citytest','scout','qualify','screen','filingtest'):
         p=cmds.add_parser(action,allow_abbrev=False)
-        if action in ('selftest','newtest','daytest','citytest'):continue
+        if action in ('selftest','newtest','daytest','citytest','filingtest'):continue
         for name in ('workspace','sheet','facts','folder','snapshot'):
             p.add_argument('--'+name,type=Path,required=True)
         for name in ('task','head'):p.add_argument('--'+name,required=True)
@@ -33,12 +33,17 @@ def _cycle_parser(sub):
             p.add_argument('--discovery')
         if action=='screen':
             p.add_argument('--entry',required=True)
-            p.add_argument('--input',type=Path,required=True)
-            p.add_argument('--sha256',required=True)
+            p.add_argument('--input',type=Path)
+            p.add_argument('--sha256')
+            p.add_argument('--handoff',type=Path)
         if action=='scout':
             p.add_argument('--entry',required=True)
             p.add_argument('--live',action='store_true',required=True)
             p.add_argument('--allow-gateway',action='store_true')
+            p.add_argument('--handoff',type=Path)
+            p.add_argument('--target-key')
+            p.add_argument('--allow-public-file',action='store_true')
+            p.add_argument('--supplement-only',action='store_true')
             for k in ('node','core','chromium'):p.add_argument('--'+k,type=Path)
         if action=='qualify':
             p.add_argument('--pdftotext',type=Path,required=True)
@@ -278,6 +283,7 @@ def _cycle_dispatch(view,win,left):
 def _cycle_run(a):
     if a.action=='selftest':return _cycle_selftest()
     if a.action=='citytest':return _city_selftest()
+    if a.action=='filingtest':return _filing_selftest()
     if a.action=='newtest':return _newdoc_selftest()
     if a.action=='daytest':return _pilot_selftest()
     binding=_auto_identity(a,inspect_only=True)

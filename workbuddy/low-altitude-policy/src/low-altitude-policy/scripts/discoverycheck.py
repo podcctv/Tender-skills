@@ -7,6 +7,13 @@ def _discovery_clean(value):
     return re.sub(r'\s+|[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]', '', raw)
 
 
+# The known municipal-office filing prefix can look like a landline once
+# punctuation is removed. Require the first line, office and same-year number.
+_discovery_sx_registry = re.compile(
+    r'^ZJDC01-(20[0-9]{2})-[0-9]{4}(?=绍兴市人民政府办公室(?:文件)?绍政办[发规函通告]'
+    r'(?:〔\1〕|\[\1\])第?[1-9][0-9]{0,7}号)')
+
+
 def _discovery_sensitive(text):
     from urllib.parse import unquote
     t = _discovery_clean(unquote(text))
@@ -15,7 +22,7 @@ def _discovery_sensitive(text):
         r'内部资料|内部文件|不予公开|不得公开|不公开|工作秘密|国家秘密|机密|绝密|'
         r'[a-z0-9_.+-]{1,100}@[a-z0-9_.-]{1,150}\.[a-z]{2,}|(?<![0-9])0[0-9]{2,3}-?[0-9]{7,8}(?![0-9])|'
         r'(?<![0-9])1[3-9][0-9]{9}(?![0-9])|(?<![0-9])[1-9][0-9]{16}[0-9x](?![0-9])',
-        re.sub(r'[\-—–·()]', '', t)))
+        re.sub(r'[\-—–·()]', '', _discovery_sx_registry.sub('', t, count=1))))
 
 
 def _discovery_read(folder, rel, sha, pdf):
@@ -186,7 +193,7 @@ def _discovery_pdf(raw, pages):
             need(len(literal) + sum(len(t)//2 for t in strings) >= len(page)//2)
 
 
-def _discovery_identity(p, area, html, pages, plan):
+def _discovery_identity(p, area, html, pages, plan, *, verified_header=None):
     check = _board_check
     title, agency, number, basis, kind = [_discovery_clean(p[k]) for k in
                                             ('标题','制发机关','本件文号','效力依据','文种')]
@@ -201,14 +208,14 @@ def _discovery_identity(p, area, html, pages, plan):
         office = agency[len(prefix):].replace('城市管理','城管').replace('市场监督','市监')
         issuer = prefix and not re.search('街道|乡镇|区|县|旗|市(?!监)|自治州', office)
     check(p['发文地区'] == area and issuer and agency in pages[0] and
-          re.search(r'(?:发布机构|发布单位|制发机关|发文机关|发文机构|发文单位|发布机关):?'+re.escape(agency)+r'(?!办公室|委员会|人民政府|厅|局|办)',html) and
+          (verified_header == (agency,number) or re.search(r'(?:发布机构|发布单位|制发机关|发文机关|发文机构|发文单位|发布机关):?'+re.escape(agency)+r'(?!办公室|委员会|人民政府|厅|局|办)',html)) and
           re.search('政府|局|厅|委|部|办|人大|人民代表大会|国务院|署', agency),
           'NEW_REGION 地区、机关或发文级别不符')
     check(len(title) >= 8 and title in html and title in pages[0] and kind in title and
           re.fullmatch(r'通知|通告|公告|意见|办法|规定|规划|方案|决定|条例|细则|措施|规程|规则|预案|指引',kind) and
           re.search(r'低空|无人机|无人驾驶航空器|通用航空|eVTOL', ''.join(pages), re.I),
           'NEW_TITLE 政策标题、文种或主题未能相互印证')
-    check(_policy_number(number) and re.search(r'(?<!引用)(?<!相关)(?:文号|文件号|发文字号|发文编号|发文文号):?'+re.escape(number), html),
+    check(_policy_number(number) and (verified_header == (agency,number) or re.search(r'(?<!引用)(?<!相关)(?:文号|文件号|发文字号|发文编号|发文文号):?'+re.escape(number), html)),
           'NEW_NUMBER 详情页未能明确指认本件文号')
     head = pages[0]
     ix = head.find(number)
@@ -240,7 +247,7 @@ def _discovery_identity(p, area, html, pages, plan):
           'NEW_DATE 发布、施行、期限或批次时间窗须另核')
 
 
-def _discovery_check(folder, job, attempt, packet, vid):
+def _discovery_check(folder, job, attempt, packet, vid, *, issued=False):
     """Return one row only after two independent files match. Caller enforces scope, host and quota."""
     import zlib
     check, p = _board_check, packet
@@ -260,7 +267,7 @@ def _discovery_check(folder, job, attempt, packet, vid):
             _board_text(p[k])
         reason = 'NEW_SOURCE 需两项稳定的公开政务 HTTPS 来源及真实成功响应'
         check(all(_policy_url(p[k]) == p[k] and p[k].startswith('https://') for k in ('详情链接','原文链接')) and
-              p['详情链接'] != p['原文链接'] and all(type(p[k]) is int and p[k] == 200 for k in ('详情状态','原件状态')), reason)
+              (p['详情链接'] == p['原文链接']) == issued and all(type(p[k]) is int and p[k] == 200 for k in ('详情状态','原件状态')), reason)
         reason = 'NEW_VISIT 登记来源或尝试状态与本件不符'
         check(re.fullmatch(r'检索日志:S[0-9]{4}',attempt['编号']) and
               re.fullmatch('[a-f0-9]{32}',attempt['采集号']) and attempt['结果']=='进展' and
@@ -287,9 +294,17 @@ def _discovery_check(folder, job, attempt, packet, vid):
         pdf, original = _discovery_read(folder, p['原件路径'], p['摘要值'], True)
         check(len(pdf) == p['大小'], 'NEW_BYTES 原件字节数不符')
         reason = 'NEW_LINK 详情链接或页面格式异常'
-        html = _discovery_portal(source, p)
-        reason = 'NEW_IDENTITY 主件身份或时间不明'
-        _discovery_identity(p, job['地区'], html, pages, plan)
+        if issued:
+            check(job['地区']==_municipal_table and p['发文层级']=='市级' and
+                  p['详情路径']!=p['原件路径'] and p['详情摘要']!=p['摘要值'],reason)
+            _issued_link(source,p['详情链接'],p['标题'])
+            reason='NEW_IDENTITY 详情或红头与本件材料不一致'
+            verified=_issuer_proof(source,p['详情链接'],p['标题'],p['逐页文本'],plan)
+            check(all(p[key]==value for key,value in verified.items()),reason)
+        else:
+            html = _discovery_portal(source, p)
+            reason = 'NEW_IDENTITY 主件身份或时间不明'
+            _discovery_identity(p, job['地区'], html, pages, plan)
         reason = 'NEW_PDF 页树或文本层未能核实'
         _discovery_pdf(pdf, pages)
         reason = 'NEW_RECHECK 未通过主件复核'

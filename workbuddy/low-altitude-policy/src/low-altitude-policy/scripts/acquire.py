@@ -281,15 +281,23 @@ def _acq_primary(a,folder,binding,job,order,rows,m,slot,lease):
     check(lease[1]-time.time()>120 and (_board_deadline(slot['指令截止'])-stamp).total_seconds()>120,
           '栏目票或指令余时不足')
     _intake_context(a,binding,job,order,rows,folder,reserve=True)
-    path=_collect_path(folder/'evidence'/('fetch-'+slot['采集号']))
-    stampfile=_newdoc_fetchmark(m,slot['采集号'])
+    return _acq_transfer(folder,m,slot['采集号'],info,a.detail_sha256,
+                         lambda path:_real_get(url,path,gateway_page=info['详情链接']) if gateway else _real_get(url,path))
+
+
+def _acq_transfer(folder,m,nonce,info,digest,fetch):
+    """One exclusive receipt format for the ordinary and article-bound transports."""
+    check=_board_check
+    stamp=_board_time()
+    path=_collect_path(folder/'evidence'/('fetch-'+nonce))
+    stampfile=_newdoc_fetchmark(m,nonce)
     check(not stampfile.exists() and not stampfile.with_suffix('.ok.json').exists() and not path.exists(),'本票已发起取数，保留原请求并对账，禁止重取')
-    note=dict(身份摘要=_fp(info),详情摘要=a.detail_sha256,请求时间=stamp.isoformat())
+    note=dict(身份摘要=_fp(info),详情摘要=digest,请求时间=stamp.isoformat())
     write(stampfile,note)
     path.mkdir(mode=0o700,exist_ok=False)
     write(path/'请求.json',note)
     evidence=path/'response.bin'
-    note=_real_get(url,evidence,gateway_page=info['详情链接']) if gateway else _real_get(url,evidence)
+    note=fetch(evidence)
     valid=_acq_pdf(evidence,note) and note['响应字节']<=24*1024**2
     result=dict(已发起下载=True,已取得原件=valid,允许上传=False,已登记=False,下载核对=note,
                 下一步='按实物逐页核验，再由 cycle record 留证' if valid else _acq_failure(note['状态']))

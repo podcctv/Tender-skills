@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.24.0
+
+The Shaoxing transport pilot replays a recent sealed column and checks the local and shared inventories before requesting a single article and its original PDF. A verified first-page document number can fill a missing label. Effectiveness and release approval still require evidence. Supplements to local gazettes stay private. Only independent readback and a confirmed, verified index count toward new filings.
+
 ## Release 1.23.1
 
 Shaoxing transport diagnostics separate generic links, column articles and browser-visible matches. Aggregate request counts explain rendering failures without exposing query values. One explicitly authorized, same-origin attachment comparison can use a sealed public emergency plan page and an independently verified local copy. Diagnostics grant no upload or scheduling authority.

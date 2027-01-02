@@ -117,12 +117,21 @@ def _opaque_plan(folder,reference,sha):
 
 def _opaque_fetch(a,plan):
     """Called only with the anchor extracted from a checked detail. Never echo query or error bytes."""
+    actual,url,_=_opaque_plan(a.folder,a.reference,a.sha256)
+    _board_check(a.live is True and actual==plan and a.expect==plan["预览号"],"预览变化，禁止重发")
+    return _opaque_read(url)
+
+
+def _opaque_read(url):
+    """One transport shared by the V005 comparison and approved local-policy reads."""
     import http.client
     import time
     import urllib.error
     import urllib.request
-    actual,url,_=_opaque_plan(a.folder,a.reference,a.sha256)
-    _board_check(a.live is True and actual==plan and a.expect==plan["预览号"],"预览变化，禁止重发")
+    _board_check(url.startswith(_opaque_site+'/') and
+                 (url.startswith(_opaque_site+_opaque_path+'?fileUrl=') or
+                  ('?' not in url and url.lower().endswith('.pdf') and _real_url(url)==url)),
+                 '仅限交通局原页单件公开附件')
     r=dict(HTTP=None,状态='NETWORK',类型='',发起时间=_board_time().isoformat())
     start=time.monotonic()
     try:
@@ -139,8 +148,8 @@ def _opaque_fetch(a,plan):
             r['状态']=('OK' if status==200 else 'PARTIAL' if status in (206,304) else
                        'REDIRECT' if 300<=status<400 else 'DENIED' if status in (401,403,407,451) else
                        'LIMITED' if status==429 else 'SERVER' if status>=500 else 'HTTP')
-            if r['状态']!='OK':return r,None
             _real_headers(f.headers,r,url)
+            if r['状态']!='OK':return r,None
             if f.headers.get('Location') is not None or 'Retry-After' in r or '等待值异常' in r:
                 r['状态']='HELD'
                 return r,None
@@ -153,6 +162,7 @@ def _opaque_fetch(a,plan):
                 return r,None
             return r,body
     except TimeoutError:r['状态']='TIMEOUT'
+    except urllib.error.URLError as exc:r['状态']='TIMEOUT' if isinstance(exc.reason,TimeoutError) else 'NETWORK'
     except http.client.IncompleteRead:r['状态']='PARTIAL'
     except (http.client.HTTPException,OSError,ValueError,EOFError):r['状态']='NETWORK'
     return r,None

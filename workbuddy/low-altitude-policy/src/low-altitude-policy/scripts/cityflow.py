@@ -96,6 +96,9 @@ def _city_visit(folder,slot,ctx,code,*,ok=False):
     status=ctx.get('最近响应',{})
     url=ctx.get('主件',ctx.get('详情',ctx['栏目'])) if not ok else ctx['详情']
     note={
+        'CITY_SUPPLEMENT':'本地汇编另有独立件线索，仅留私有材料，复核修订关系和附件范围',
+        'CITY_HEADER':'核对独立原件首页红头、本件文号及标题',
+        'CITY_LABEL':'核对详情页可见标注和日期，防止误读导航或下载标题',
         'CITY_UNCONFIRMED':'未核准公开归档，保留本票私有材料',
         'CITY_MEMBERSHIP':'检查栏目文章路径与可见条目交集，导航或空壳不能证明无新增',
         'CITY_REVIEW':'本页只有隔离或未授权线索，按私有清单复核，不扩大主机',
@@ -275,7 +278,7 @@ def _city_dates(info,pages):
     return dict(info,施行=start,届满=end)
 
 
-def _city_qualify(a,folder,job,m,slot,plan,guard):
+def _city_qualify(a,folder,job,m,slot,plan,guard,binding,remote):
     """Separate page inspection and public disclosure confirmation. Never download again."""
     check=_board_check
     nonce=slot['采集号']
@@ -291,17 +294,28 @@ def _city_qualify(a,folder,job,m,slot,plan,guard):
     rel=ctx['详情路径']
     source,_=_discovery_read(folder,rel,ctx['文件'][rel],False)
     raw,_=_discovery_read(folder,dl['原件路径'],dl['摘要值'],True)
+    issued='栏目交接' in ctx
+    hints={}
     try:
-        info=_municipal_detail(source,ctx['详情'])
+        if not issued:info=_municipal_detail(source,ctx['详情'])
         pages=_pdfproof_extract(folder,dl['原件路径'],dl['摘要值'],a.pdftotext)
         proof=_pdfproof_seal(raw,pages)
-        obj=dict(_city_dates(info,pages),发文层级='市级',详情路径=rel,详情摘要=ctx['文件'][rel],
+        if issued:
+            selected=ctx['选定']
+            hints=dict(首页线索=_issuer_hint(pages,selected['标题']),页数=len(pages),原件摘要=dl['摘要值'])
+            check(selected['代码']=='CITY_NEW','CITY_SUPPLEMENT 补件仅留私有待核')
+            info=_issuer_proof(source,ctx['详情'],selected['标题'],pages,plan)
+            check(_filing_mode(dict(info,摘要值=dl['摘要值']),*_filing_inventory(folder,m,remote))=='CITY_NEW'
+                  and dl['摘要值'] not in remote['按摘要'] and not _filing_pending(binding,info),
+                  'CITY_EXISTING 已有同件或待核冲突')
+        else:info=_city_dates(info,pages)
+        obj=dict(info,发文层级='市级',详情路径=rel,详情摘要=ctx['文件'][rel],
                  详情状态=200,原件状态=200,原件路径=dl['原件路径'],摘要值=dl['摘要值'],大小=dl['大小'],
                  页数=len(pages),逐页文本=pages)
-        _discovery_identity(obj,job['地区'],_discovery_portal(source,obj),[_discovery_clean(x) for x in pages],plan)
+        if not issued:_discovery_identity(obj,job['地区'],_discovery_portal(source,obj),[_discovery_clean(x) for x in pages],plan)
     except ValueError as exc:
         if a.confirm_public:raise
-        return _city_visit(folder,slot,ctx,_city_error(exc))
+        return dict(_city_visit(folder,slot,ctx,_city_error(exc)),**hints)
     ticket=_fp([slot,ctx,obj,proof])
     review=dict(核验号=ticket,核对材料=obj,逐页凭据=proof,待逐项实核=_city_flags)
     review_rel='logs/city-review-'+ticket+'.json'
@@ -318,7 +332,8 @@ def _city_qualify(a,folder,job,m,slot,plan,guard):
     visit=_city_visit(folder,slot,ctx,'CITY_FETCHED',ok=True)
     row=read(_guard_path(folder/visit['尝试输入']))['记录'][0]
     attempt=dict(row,摘要值=obj['详情摘要'],采集号=nonce)
-    _discovery_check(folder,job,attempt,packet,'V999')
+    if issued:_filing_recheck(folder,m,attempt,packet)
+    _discovery_check(folder,job,attempt,packet,'V999',issued=issued)
     _solo_file(mark.parent,mark.with_suffix('.approved.json').name,dict(取数=_fp(ctx),材料=_fp(packet),凭据=proof))
     path=_solo_file(folder,'logs/city-packet-'+_fp(packet)+'.json',packet)
     return dict(base,代码='CITY_CHECKED',状态='已核，待本票登记',新件输入=path,尝试输入=visit['尝试输入'],
@@ -348,14 +363,18 @@ def _city_run(a,folder,binding,job,order,rows,m,slot,lease,remote):
               _intake_remote(folder,a,binding,state,job,rows)==remote,
               'CITY_SCOPE 绑定或目录发生变化')
     if a.action=='scout':
+        if any(getattr(a,key,None) for key in ('handoff','target_key','allow_public_file','supplement_only')):
+            return _filing_scout(a,folder,binding,m,slot,remote,plan,guard)
         return _city_scout(a,folder,binding,job,order,rows,m,slot,lease,remote,plan,guard)
-    return _city_qualify(a,folder,job,m,slot,plan,guard)
+    return _city_qualify(a,folder,job,m,slot,plan,guard,binding,remote)
 
 
 def _city_screen(a,folder,job,remote):
     _board_check(job['地区']==_municipal_table and not remote['未决'] and not remote['未登记'],
                  'CITY_SCOPE 须为绍兴本级，先对账')
     host=_city_entry(a.entry)
+    if getattr(a,'handoff',None):return _filing_screen(a,folder,remote)
+    _board_check(a.input and a.sha256,'缺少栏目原件及摘要或完整交接目录')
     p=_evidencecare_path(_collect_path(a.input))
     _board_check(0<p.stat().st_size<=8*1024**2,'CITY_SIZE 栏目大小异常')
     data=p.read_bytes()

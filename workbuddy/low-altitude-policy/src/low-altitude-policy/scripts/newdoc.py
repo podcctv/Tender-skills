@@ -85,9 +85,10 @@ def _newdoc_check(folder,job,m,attempt,packet,vid):
     check=_board_check
     check(all(urlsplit(packet[k]).hostname in m['来源主机'] for k in ('详情链接','原文链接')),
           'NEW_HOST 来源不在负责人核定范围')
-    row=_discovery_check(folder,job,attempt,packet,vid)
+    issued=packet['详情链接']==packet['原文链接']
+    row=_discovery_check(folder,job,attempt,packet,vid,issued=issued)
     identity={k:packet[k] for k in ('标题','本件文号','制发机关','发文地区','原文链接','详情链接')}
-    candidate=dict(identity,采集号=attempt['采集号'])
+    candidate=_filing_recheck(folder,m,attempt,packet) if issued else dict(identity,采集号=attempt['采集号'])
     _newdoc_precheck(m,candidate)
     evidence=folder/'evidence'/('fetch-'+attempt['采集号'])
     stamp=_newdoc_fetchmark(m,attempt['采集号'])
