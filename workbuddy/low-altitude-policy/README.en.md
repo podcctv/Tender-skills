@@ -2,6 +2,10 @@
 
 This skill traces Chinese drone and low-altitude economy policies from county to national level. It records official sources, attachments, effective dates and gaps in the evidence. Teams can divide research by region, resume interrupted work and review submissions in one shared CSV.
 
+## Release 1.23.1
+
+Shaoxing transport diagnostics separate generic links, column articles and browser-visible matches. Aggregate request counts explain rendering failures without exposing query values. One explicitly authorized, same-origin attachment comparison can use a sealed public emergency plan page and an independently verified local copy. Diagnostics grant no upload or scheduling authority.
+
 ## Release 1.23.0
 
 The Shaoxing municipal pilot screens saved lists against the local inventory and the team board. A live owner ticket can render a public column, resolve one official article, check duplicates and fetch one primary PDF. Confirm disclosure only after inspecting every page. WorkBuddy handles the upload and the single-row append. The read-only closure report counts only originals with verified independent bytes, a confirmed index and final readback. No schedule, new task or approval is created by an upgrade.

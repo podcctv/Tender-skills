@@ -16,7 +16,7 @@ class CityFlow(unittest.TestCase):
     start = test_cycle.Cycle.start
     origin = 'https://jtj.sx.gov.cn'
     entry = origin+'/col/col1229265925/dkjjzcwj/index.html'
-    page = origin+'/art/2024/art_901.html'
+    page = origin+'/col/col1229265925/dkjjzcwj/art/2024/art_00000000000000000000000000000901.html'
     agency = '绍兴市人民政府办公室'
     number = '绍政办发〔2024〕901号'
     title = agency+'关于低空飞行安全保障第901项工作的实施意见'
@@ -44,8 +44,8 @@ class CityFlow(unittest.TestCase):
         self.pages = [self.agency+self.number+self.title+'为促进低空经济高质量发展，现制定以下措施。第一条，健全安全管理制度。',
                       '第二条，做好低空飞行保障，统筹管理无人机起降设施。本意见自2024年5月1日起施行。'+self.agency+'2024年4月1日']
         self.pdf = _discovery_pdf(self.pages)
-        self.listing = ('<html><body><ul><li><a href="/art/2024/art_900.html">上虞区低空经济方案</a></li>'
-                        f'<li><a href="/art/2024/art_901.html">{self.title}</a><span>2024-04-08</span></li>'
+        self.listing = ('<html><body><ul><li><a href="/col/col1229265925/dkjjzcwj/art/2024/art_00000000000000000000000000000900.html">上虞区低空经济方案</a></li>'
+                        f'<li><a href="/col/col1229265925/dkjjzcwj/art/2024/art_00000000000000000000000000000901.html">{self.title}</a><span>2024-04-08</span></li>'
                         '</ul></body></html>')
         self.detail = (f'<html><head><title>{self.title}</title></head><body><h1>{self.title}</h1>'
                        f'<p>发布机构：{self.agency}</p><p>文号：{self.number}</p><p>发布日期：2024-04-08</p>'
@@ -206,7 +206,7 @@ class CityFlow(unittest.TestCase):
             calls.append(url)
             out.mkdir()
             (out/'dom.txt').write_bytes(rendered)
-            return dict(网页HTTP=200,成功=True,DOM摘要=hashlib.sha256(rendered).hexdigest())
+            return dict(网页HTTP=200,成功=True,可见条目=[{'链接':self.page,'标题':self.title}],DOM摘要=hashlib.sha256(rendered).hexdigest())
         with patch.dict(b._city_run.__globals__,_browser_capture=capture):
             result = self.scout('--node','local-node','--core','local-core','--chromium','local-chromium')
             self.assertTrue(result['已取得原件'],result)

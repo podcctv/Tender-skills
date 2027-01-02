@@ -8,9 +8,19 @@ _acq_caac_sha='f555b820a653b19f7400724ee9d9883babd9295bc067ecfeaaaee54572858f10'
 
 def _acq_parser(sub):
     modes=sub.add_parser('acquire',help='按公开清单串行取数、受限补查、独立复核').add_subparsers(dest='action',required=True)
-    for name in ('selftest','inspect','shortlist','sample','plan','run','verify'):
+    for name in ('selftest','inspect','shortlist','sample','plan','run','verify','compare'):
         p=modes.add_parser(name,allow_abbrev=False)
         if name=='selftest':continue
+        if name=='compare':
+            p.add_argument('--folder',type=Path,required=True)
+            p.add_argument('--reference',type=Path,required=True)
+            p.add_argument('--sha256',required=True)
+            mode=p.add_mutually_exclusive_group()
+            mode.add_argument('--live',action='store_true')
+            mode.add_argument('--verify',action='store_true')
+            p.add_argument('--expect')
+            p.add_argument('--out',type=Path)
+            continue
         if name=='shortlist':
             p.add_argument('--input',type=Path,required=True)
             p.add_argument('--sha256',required=True)
@@ -29,7 +39,7 @@ def _acq_parser(sub):
             p.add_argument('--folder',type=Path,required=True)
             continue
         if name=='sample':
-            p.add_argument('--profile',choices=('city','central','bid','draft'),required=True)
+            p.add_argument('--profile',choices=('city','central','bid','draft','transport'),required=True)
             p.add_argument('--out',type=Path,required=True)
             continue
         p.add_argument('--input',type=Path,required=True)
@@ -45,6 +55,9 @@ def _acq_parser(sub):
 def _acq_sample(name):
     def row(id,group,kind,url,**kwargs):
         return dict(id=id,group=group,kind=kind,urls=[url],**kwargs)
+    if name=='transport':
+        sample=_acq_sample('city')
+        return dict(sample,items=sample['items'][:1])
     items={
         'central':[row('national','Q-B02','附件对照',_acq_caac,
                        keyword='民用无人驾驶航空器事件信息管理办法',sha256=_acq_caac_sha)],
@@ -191,6 +204,21 @@ def _acq_scan(data,url,r):
         return dict(hints,结果='DRAFT')
     if scan['类型']!='单篇' or len(text)<15:return dict(hints,结果='EMPTY')
     return dict(hints,结果='PAGE')
+
+
+def _acq_column(view,url,data,visible=None):
+    # A seal proves preservation. A generic link count does not prove a list.
+    if url!=_city_transport or view['结果'] in ('CHALLENGE','REDIRECT','DRAFT'):return view
+    info=_column_audit(url,data,visible)
+    view['本栏核对']=info
+    n=info['本栏文章数'] if visible is None else info['可见本栏数']
+    view['通用记录数']=view.get('记录数',0)
+    view['记录数']=n
+    if not n:
+        view['结果']='DYNAMIC' if re.search(rb'(?i)<script|<iframe|hanweb|ajaxpage',data) else 'EMPTY'
+    elif view.get('关键词命中') and view['结果'] in ('DYNAMIC','LIST','EMPTY'):
+        view['结果']='LIST'
+    return view
 
 
 def _acq_failure(code):
@@ -422,7 +450,7 @@ def _acq_execute(a,obj,plan,held,seen,prior):
         d=root/('B%03d'%e['序号'])
         res=_browser_capture(url,d,hosts=[urlsplit(url).netloc],node=a.node,playwright=a.core,chromium=a.chromium,resources=r.get('resources',()))
         e.update(读取时间=_board_time().isoformat(),HTTP=res.get('网页HTTP'),异常=res['异常'],状态='BROWSER')
-        for key in ('Retry-After','等待值异常','跳转主机','阻止请求','动态响应','DOM摘要','响应摘要','可见文本摘要'):
+        for key in ('Retry-After','等待值异常','跳转主机','阻止请求','拦截分类','渲染诊断','动态响应','DOM摘要','响应摘要','可见文本摘要'):
             if key in res:e[key]=res[key]
         if not res['成功']:
             kind={401:'DENIED',403:'DENIED',407:'DENIED',429:'LIMITED',451:'DENIED'}.get(e['HTTP'])
@@ -437,7 +465,9 @@ def _acq_execute(a,obj,plan,held,seen,prior):
         e.update(路径=d.name+'/response.bin',摘要=res['响应摘要'],响应字节=(d/'response.bin').stat().st_size)
         try:
             visible=(d/'text.txt').read_text('utf-8')
-            view=_acq_scan((d/'dom.txt').read_bytes(),url,r)
+            dom=(d/'dom.txt').read_bytes()
+            if hashlib.sha256(dom).hexdigest()!=res['DOM摘要']:return end(e,'PARSE')
+            view=_acq_scan(dom,url,r)
             if view['结果']!='CHALLENGE' and _discovery_clean(r['keyword']) not in _discovery_clean(visible):
                 view['结果']='SUBJECT'
             if view['结果'] in ('PAGE','DYNAMIC') and r['kind']!='栏目' and _discovery_clean(r['keyword']) in _discovery_clean(visible):
@@ -446,7 +476,11 @@ def _acq_execute(a,obj,plan,held,seen,prior):
             links=res.get('可见条目',[])
             if (links and r['kind']=='栏目' and view['结果'] in ('EMPTY','DYNAMIC','LIST')
                 and any(_discovery_clean(r['keyword']) in _discovery_clean(x['标题']) for x in links)):
-                view.update(记录数=len(links),结果='LIST',可见条目数=len(links))
+                view.update(结果='LIST',可见条目数=len(links))
+                if url!=_city_transport:view['记录数']=len(links)
+            if r['kind']=='栏目':
+                view['可见条目数']=len(links)
+                _acq_column(view,url,dom,links)
             e.update(view,渲染目录=d.name)
         except (OSError,ValueError,KeyError,TypeError,IndexError,AssertionError,RecursionError):
             return end(e,'PARSE')
@@ -486,7 +520,9 @@ def _acq_execute(a,obj,plan,held,seen,prior):
                                  path=e['路径'],size=len(data),sha256=e['摘要']))
                 e.update(_acq_bidding(data,url,r,obj['code']))
             else:
-                e.update(_acq_scan(data,url,r))
+                view=_acq_scan(data,url,r)
+                if r['kind']=='栏目':_acq_column(view,url,data)
+                e.update(view)
         except (ValueError,KeyError,TypeError,IndexError,AssertionError,RecursionError,OverflowError):
             return end(e,'PARSE')
         return complete(r,url,e)
@@ -537,6 +573,7 @@ def _acq_execute(a,obj,plan,held,seen,prior):
 
 
 def _acq_run(a):
+    if a.action=='compare':return _opaque_run(a)
     if a.action=='shortlist':return _city_shortlist(a)
     if a.action=='selftest':
         test=dict(目标='测试',kind='详情',keyword='低空试点')
@@ -548,7 +585,14 @@ def _acq_run(a):
         for name in ('city','bid','central','draft'):
             obj=_acq_sample(name)
             _acq_plan(obj,sorted({urlsplit(u).netloc for i in obj['items'] for u in i['urls']}))
-        return dict(状态='通过',已联网=False,虚构示例=True,分流核对=True,样本清单数=4,允许自动归档=False)
+        sample=_acq_sample('transport')
+        _acq_plan(sample,['jtj.sx.gov.cn'])
+        stub='<a href="/col/x/index.html">低空经济政策栏目</a><script>render()</script>'.encode()
+        result=_acq_column(dict(结果='LIST',记录数=1),_city_transport,stub,[])
+        _board_check(result['记录数']==0 and result['结果']=='DYNAMIC' and
+                     len(sample['items'])==1 and sample['items'][0]['urls']==[_city_transport],
+                     '栏目分流自检失败')
+        return dict(状态='通过',已联网=False,虚构示例=True,分流核对=True,本栏核对=True,样本清单数=4,允许自动归档=False)
     if a.action=='inspect':
         src=_evidencecare_path(_collect_path(a.input))
         check=_board_check
@@ -566,6 +610,7 @@ def _acq_run(a):
         else:
             check(urlsplit(url).netloc.endswith('.gov.cn') and a.keyword and 2<=len(a.keyword)<=100,'请给出政务页和关键词')
             result=_acq_scan(data,url,dict(kind=a.kind,keyword=a.keyword))
+            if a.kind=='栏目':_acq_column(result,url,data)
         return dict(result,已联网=False,允许自动归档=False,末页确认=False,摘要=a.sha256)
     if a.action=='verify':
         report,_,seal=_acq_verify(a.folder)

@@ -11,6 +11,19 @@ def _city_entry(url):
     return u.netloc
 
 
+def _city_members(data,url,visible=None):
+    rows=_municipal_list(data,url)
+    info=_column_audit(url,data,visible)
+    if info:
+        allowed={'https://jtj.sx.gov.cn'+x['路径'] for x in info['明细'] if x['状态']=='本栏文章'}
+        if visible is not None:
+            allowed.intersection_update(x['链接'] for x in visible if x['标题'].strip())
+        for x in rows:
+            if x['状态']=='候选' and x['详情链接'] not in allowed:
+                x.update(状态='隔离',代码='CITY_MEMBERSHIP')
+    return rows,info
+
+
 def _city_shortlist(a):
     """Carry a local response forward as a lead, never as a live observation."""
     p=_evidencecare_path(_collect_path(a.input))
@@ -21,7 +34,7 @@ def _city_shortlist(a):
     detail=a.kind=='详情'
     result=dict(已联网=False,允许上传=False,已登记=False,末页确认=False,总表已更改=False)
     if not detail:
-        rows=_municipal_list(data,a.page)
+        rows,result['本栏核对']=_city_members(data,a.page)
         return dict(result,候选数=sum(x['状态']=='候选' for x in rows),明细=rows,仅为线索=True)
     try:info=_municipal_detail(data,a.page)
     except ValueError as exc:return dict(result,状态='隔离',代码=_city_error(exc))
@@ -84,6 +97,7 @@ def _city_visit(folder,slot,ctx,code,*,ok=False):
     url=ctx.get('主件',ctx.get('详情',ctx['栏目'])) if not ok else ctx['详情']
     note={
         'CITY_UNCONFIRMED':'未核准公开归档，保留本票私有材料',
+        'CITY_MEMBERSHIP':'检查栏目文章路径与可见条目交集，导航或空壳不能证明无新增',
         'CITY_REVIEW':'本页只有隔离或未授权线索，按私有清单复核，不扩大主机',
         'CITY_NONE':'核查其他获准栏目或历史期次，不认定末页',
         'CITY_NUMBER':'另查原发机关本件文号，不从引用或文件名推断',
@@ -112,8 +126,8 @@ def _city_visit(folder,slot,ctx,code,*,ok=False):
                 允许上传=False,末页确认=False,候选统计=ctx.get('统计',{}))
 
 
-def _city_vote(folder,slot,m,remote,plan,source,url):
-    rows=_municipal_list(source,url)
+def _city_vote(folder,slot,m,remote,plan,source,url,visible=None):
+    rows,_=_city_members(source,url,visible)
     library=read(_guard_path(folder/'results.json'))['文件版本']+_newdoc_rows(m)+list(remote['索引'].values())
     def norm(t):return re.sub(r'[《》“”]','',_discovery_clean(t or ''))
     registered={norm(x.get('标题')) for x in library}
@@ -179,7 +193,10 @@ def _city_scout(a,folder,binding,job,order,rows,m,slot,lease,remote,plan,guard):
         return raw,'OK'
     raw,code=get(entry,'column.html')
     if raw is None:return finish(code)
-    try:result=_acq_scan(raw,entry,dict(kind='栏目',keyword='低空'))['结果']
+    visible=None
+    try:
+        view=_acq_scan(raw,entry,dict(kind='栏目',keyword='低空'))
+        result=_acq_column(view,entry,raw)['结果']
     except (ValueError,UnicodeError):return finish('PARSE')
     if result in ('CHALLENGE','REDIRECT'):return finish(result)
     if result=='DYNAMIC':
@@ -192,12 +209,17 @@ def _city_scout(a,folder,binding,job,order,rows,m,slot,lease,remote,plan,guard):
         if res.get('Retry-After'):ctx['最近响应']['Retry-After']=res['Retry-After']
         if not res['成功'] or res.get('网页HTTP')!=200:
             return finish({403:'DENIED',429:'LIMITED',401:'DENIED'}.get(res.get('网页HTTP'),'BROWSER'))
+        visible=res.get('可见条目',[])
         raw=(out/'dom.txt').read_bytes()
         check(hashlib.sha256(raw).hexdigest()==res['DOM摘要'],'CITY_BYTES 渲染证据变化')
         ctx['文件'][base+'render/dom.txt']=res['DOM摘要']
     try:
         if _acq_text(raw)[1]:return finish('CHALLENGE')
-        matrix,queue=_city_vote(folder,slot,m,remote,plan,raw,entry)
+        if entry==_city_transport:
+            report=_column_audit(entry,raw,visible)
+            ctx['本栏核对']=report
+            if not report.get('可见本栏数',report['本栏文章数']):return finish('CITY_MEMBERSHIP')
+        matrix,queue=_city_vote(folder,slot,m,remote,plan,raw,entry,visible)
     except (UnicodeError,ValueError):return finish('PARSE')
     ctx.update(候选=matrix,统计=dict(Counter(x['代码'] for x in matrix)))
     if not queue:
@@ -341,6 +363,7 @@ def _city_screen(a,folder,job,remote):
     frozen=dict(来源主机=[host],起始次数={})
     matrix,queue=_city_vote(folder,None,frozen,remote,read(_guard_path(folder/'plan.json')),data,a.entry)
     return dict(统计=dict(Counter(x['代码'] for x in matrix)),待查数=len(queue),仅供预筛=True,
+                本栏核对=_column_audit(a.entry,data),
                 明细=matrix,已联网=False,末页确认=False,允许签发=False)
 
 

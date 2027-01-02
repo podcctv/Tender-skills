@@ -365,6 +365,80 @@ function publicURL(s) {
 // One observed portal only. No endpoint or parameter synthesis. The page must initiate the GET.
 const hanOrigin='https://jtj.sx.gov.cn', hanPage=hanOrigin+'/col/col1229265925/dkjjzcwj/index.html';
 const han=a.page===hanPage&&a.host==='jtj.sx.gov.cn', units=new Set();
+// A public CMS can declare a unit on the script element, not in the JS body.
+// Match the original metadata. Never synthesize an endpoint, a field or a page number.
+const bindings=[], scripts=new Set();
+const trace={组件脚本声明:0,组件脚本加载:0,组件请求:0,组件放行:0,组件非GET:0,脚本错误:0};
+const hanPath=/^\/api-gateway\/(?:[a-zA-Z][a-zA-Z0-9_-]{0,47}\/){1,4}build\/unit$/;
+const bootstrap=/^\/cms_files\/default\/script\/AuthorizedRead\/unitbuild\.js(?:\?v=\d{1,4}(?:\.\d{1,4}){0,5})?$/;
+function flatData(text) {
+  if(!text||text.length>1536||/[\\%<>]/.test(text))return null;
+  let obj;
+  try{obj=JSON.parse(text);}catch{return null;}
+  if(!obj||Array.isArray(obj)||typeof obj!=='object')return null;
+  const data=new Map(), keys=Object.keys(obj);
+  if(keys.length>20||keys.length!==(text.match(/"\s*:/g)||[]).length)return null;
+  for(const [k,x] of Object.entries(obj)){
+    const key=k.toLowerCase(), v=String(x);
+    if(data.has(key)||!(typeof x==='string'||Number.isSafeInteger(x))||sensitive.test(v))return null;
+    if(/^(?:web|tplset|unit|site|column|col|page|template|channel)id$/.test(key)){
+      if(!/^[A-Za-z0-9_-]{1,48}$/.test(v))return null;
+    }else if(key==='tagid'){
+      if(!/^[\u3400-\u9fffA-Za-z0-9_\-]{1,64}$/.test(v))return null;
+    }else if(/^(?:parsetype|pagetype|edittype)$/.test(key)){
+      if(!/^(?:bulid|build|column|col|list|channel|static|dynamic|null|false|\d{1,3})$/i.test(v))return null;
+    }else return null;
+    data.set(key,v);
+  }
+  return data.has('webid')&&data.has('pageid')&&data.has('tagid')?data:null;
+}
+function pageBindings(raw){
+  for(const [element] of raw.matchAll(/<script\b[^<>]{1,4096}>/gi)){
+    if(bindings.length>=8)break;
+    const attr=new Map();let duplicate=false;
+    for(const [,name,,val] of element.matchAll(/\s([\w-]+)\s*=\s*(["'])(.*?)\2/gs)){
+      const k=name.toLowerCase();
+      if(attr.has(k)){duplicate=true;break;}
+      attr.set(k,val.replace(/&quot;|&#34;/g,'"').replace(/&amp;/g,'&'));
+    }
+    const src=attr.get('src')||'', url=attr.get('url')||'', id=attr.get('id')||'';
+    if(duplicate||!bootstrap.test(src)||!hanPath.test(url)||sensitive.test(url)||
+       !/^[\da-f]{32}$/i.test(id))continue;
+    const data=flatData(attr.get('querydata'));
+    if(!data||data.get('webid')!==attr.get('webid')||
+       data.get('parsetype')!==attr.get('parsetype')||
+       (data.has('unitid')&&data.get('unitid')!==id))continue;
+    bindings.push({src:hanOrigin+src,url,id,data});
+    trace.组件脚本声明++;
+  }
+}
+function matchesBinding(u) {
+  if(!han||u.href.length>4096||u.origin!==hanOrigin||u.username||u.password||u.hash||
+     !/^\?[A-Za-z0-9_.=&%-]+$/.test(u.search)||/[?&](?:&|$)/.test(u.href))return false;
+  return bindings.some(({src,url,id,data})=>{
+    if(url!==u.pathname||!scripts.has(src))return false;
+    const seen=new Set();
+    for(const [key,v] of u.searchParams){
+      const k=key.toLowerCase();
+      if(seen.size>=24||seen.has(k)||!v||sensitive.test(v))return false;
+      seen.add(k);
+      if(k==='querydata'){
+        const sub=flatData(v);
+        if(!sub||sub.size!==data.size||[...sub].some(([k,v])=>data.get(k)!==v))return false;
+      }else if(k==='unitid'){
+        if(v!==id)return false;
+      }else if(/^(?:_|t|timestamp)$/.test(k)){
+        if(!/^\d{10,13}$/.test(v))return false;
+      }else if(/^(?:page|pageno|currentpage|pageindex)$/.test(k)){
+        if(v!=='1')return false;
+      }else if(k==='pagesize'){
+        if(!/^(?:[1-9]\d?|100)$/.test(v))return false;
+      }else if(data.get(k)!==v)return false;
+    }
+    return seen.has('querydata')||(seen.has('unitid')&&seen.has('webid'))||
+           ['webid','pageid','tagid'].every(k=>seen.has(k));
+  });
+}
 function hanUnit(s){
   if(!han||typeof s!=='string'||s.length>1536||/[\s#%\\]/.test(s)||sensitive.test(s))return false;
   const u=new URL(s), keyset=new Set();
@@ -386,7 +460,7 @@ function hanUnit(s){
   }
   return keyset.has('unitid');
 }
-const log={状态:'未实测',时间:new Date().toISOString(),阻止请求:0,动态响应:[]};
+const log={状态:'未实测',时间:new Date().toISOString(),阻止请求:0,动态响应:[],拦截分类:{},渲染诊断:trace};
 let hanCount=0;
 let reason='INPUT', browser;
 function check(v,code){if(!v){reason=code;throw new Error(code);}}
@@ -400,6 +474,7 @@ async function main(){
   const ctx=await browser.newContext({acceptDownloads:true,permissions:[],serviceWorkers:'block'});
   const page=await ctx.newPage();
   let halted='',mainSeen=false,permit=false,got=false,digest='',total=0;
+  page.on('pageerror',()=>trace.脚本错误++);
   ctx.on('page',x=>{if(x!==page){halted='POPUP';x.close().catch(()=>{});}});
   page.on('dialog',d=>{halted='DIALOG';d.dismiss().catch(()=>{});});
   await ctx.routeWebSocket(/.*/,ws=>ws.close());
@@ -411,26 +486,53 @@ async function main(){
   });
   await ctx.route('**/*',async route=>{
     const r=route.request(),s=r.url(),type=r.resourceType();
-    const deny=()=>{log.阻止请求++;return route.abort().catch(()=>{});};
-    if(halted||r.method()!=='GET'||r.redirectedFrom()||visited.has(s))return deny();
-    const unit=han&&mainSeen&&hanCount<4&&['xhr','fetch'].includes(type)&&r.frame()===page.mainFrame()&&hanUnit(s);
-    const media=han&&['script','stylesheet'].includes(type)&&/\.(js|css)\?(?:v|version|t|_)=[0-9.]{1,20}$/i.test(s)
+    const deny=key=>{
+      log.阻止请求++;
+      log.拦截分类[key]=(log.拦截分类[key]||0)+1;
+      return route.abort().catch(()=>{});
+    };
+    if(halted)return deny('HALTED');
+    let u;
+    try{u=new URL(s);}catch{return deny('URL');}
+    if(u.origin!=='https://'+a.host||u.username||u.password)return deny('ORIGIN');
+    const component=han&&mainSeen&&['xhr','fetch'].includes(type)&&hanPath.test(u.pathname);
+    if(component)trace.组件请求++;
+    if(r.method()!=='GET'){
+      if(component)trace.组件非GET++;
+      return deny('METHOD');
+    }
+    if(r.redirectedFrom())return deny('REDIRECT');
+    if(visited.has(s))return deny('REPEATED');
+    let unit=false;
+    if(component){
+      if(hanCount>=4)return deny('UNIT_LIMIT');
+      if(r.frame()!==page.mainFrame())return deny('UNIT_FRAME');
+      // A matching element declaration, when present, takes precedence over JS literals.
+      const bound=bindings.some(b=>b.url===u.pathname);
+      const permitted=bound?bindings.some(b=>b.url===u.pathname&&scripts.has(b.src)):units.has(u.pathname);
+      if(!permitted)return deny('UNIT_SOURCE');
+      if(!(bound?matchesBinding(u):hanUnit(s)))return deny('UNIT_QUERY');
+      unit=true;
+    }
+    const declared=han&&mainSeen&&type==='script'&&r.frame()===page.mainFrame()&&bindings.some(b=>b.src===s);
+    const media=declared||han&&['script','stylesheet'].includes(type)&&/\.(js|css)\?(?:v|version|t|_)=[0-9.]{1,20}$/i.test(s)
                 &&publicURL(s.split('?')[0]);
-    if(!unit&&!media&&!publicURL(s))return deny();
+    if(!unit&&!media&&!publicURL(s))return deny(['script','stylesheet'].includes(type)?'ASSET_URL':'URL');
     const doc=!mainSeen&&s===a.page&&type==='document'&&r.frame()===page.mainFrame();
     const target=permit&&!got&&s===a.pdf&&type==='fetch'&&r.frame()===page.mainFrame();
     const asset=media||['script','stylesheet'].includes(type)&&/\.(js|css)$/i.test(s);
     const data=unit||a.resources.includes(s)&&['fetch','xhr'].includes(type);
     const unitSlot=unit?hanCount++:-1;
-    if(!doc&&!target&&!data&&!asset)return deny();
-    if(asset&&visited.size>=24)return deny();
+    if(!doc&&!target&&!data&&!asset)return deny(['xhr','fetch'].includes(type)?'UNLISTED_DATA':'RESOURCE');
+    if(asset&&visited.size>=24)return deny('ASSET_LIMIT');
+    if(unit)trace.组件放行++;
     if(doc)mainSeen=true;else if(target)got=true;
     visited.add(s);
     let http;
     try{
       // Use a fresh request context per GET. No inherited page headers, login or redirects.
       http=await request.newContext();
-      if(halted)return deny();
+      if(halted)return deny('HALTED');
       const res=await http.get(s,{maxRedirects:0,maxRetries:0,timeout:target?65000:15000,
                                 headers:{'accept-encoding':'identity'}});
       const status=res.status(), h=res.headers(), mime=(h['content-type']||'').split(';')[0].trim().toLowerCase();
@@ -440,7 +542,7 @@ async function main(){
           halted='REDIRECT_STOP';
           if(h.location)try{const u=new URL(h.location,s);if(/^[a-z0-9.-]+\.gov\.cn$/.test(u.hostname))log.跳转主机=u.hostname;}catch{}
         }
-        return deny();
+        return deny('REDIRECT');
       }
       if([401,403,407,429,451].includes(status)||status>=500){
         halted='ACCESS_'+status;
@@ -453,18 +555,20 @@ async function main(){
          ('content-encoding' in h&&h['content-encoding'].toLowerCase()!=='identity')||
          (h['content-length']!=null&&(!/^\d+$/.test(h['content-length'])||Number(h['content-length'])>cap))||
          (/attachment/i.test(h['content-disposition']||'')&&!target)){
-        if(doc||target||data)halted=halted||'HTTP_OR_SIZE';return deny();}
+        if(doc||target||data)halted=halted||'HTTP_OR_SIZE';return deny('HTTP_OR_SIZE');}
       if(!(target?['application/pdf','application/octet-stream']:doc?['text/html']:
          data?(unit?['text/html','text/plain','application/json']:['text/html','application/json']):['application/javascript','application/x-javascript','text/css','text/javascript']).includes(mime)){
-        if(doc||target||data)halted='MIME';return deny();}
+        if(doc||target||data)halted='MIME';return deny('MIME');}
       const body=await res.body();
       total+=body.length;
       if(total>64*1024*1024)halted='TOTAL_LIMIT';
       if(halted||!body.length||body.length>cap||(h['content-length']!=null&&Number(h['content-length'])!==body.length)){
-        if(doc||target||data)halted=halted||'INCOMPLETE';return deny();}
+        if(doc||target||data)halted=halted||'INCOMPLETE';return deny('INCOMPLETE');}
       if(doc){log.响应摘要=sha(body);save('response.bin',body);}
       if(han&&(doc||(asset&&type==='script'))){
         const raw=body.toString('utf8');
+        if(doc)pageBindings(raw);
+        if(declared){scripts.add(s);trace.组件脚本加载++;}
         const source=doc?Array.from(raw.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi),m=>m[1]).join('\n'):raw;
         for(const m of source.matchAll(/\/api-gateway\/(?:[a-zA-Z][a-zA-Z0-9_-]{0,47}\/){1,4}build\/unit(?=[?"'`\s]|$)/g)){
           if(units.size===8)break;
@@ -473,13 +577,13 @@ async function main(){
       }
       if(data){
         if(unit&&/验证码|人机验证|禁止访问|访问受限|请先登录|安全验证|access denied|forbidden|captcha|sign in required/i.test(body.toString('utf8',0,65536))){
-          halted='ACCESS_CHALLENGE';return deny();
+          halted='ACCESS_CHALLENGE';return deny('ACCESS');
         }
         const file=unit?'unit'+unitSlot+'.bin':'resource'+a.resources.indexOf(s)+'.bin';
         save(file,body);log.动态响应.push({网址:unit?s.split('?')[0]:s,路径:file,摘要值:sha(body),大小:body.length});
       }
       if(target){
-        if(!body.subarray(0,5).equals(Buffer.from('%PDF-'))){halted='NOT_PDF';return deny();}
+        if(!body.subarray(0,5).equals(Buffer.from('%PDF-'))){halted='NOT_PDF';return deny('NOT_PDF');}
         digest=sha(body);
       }
       const headers={'content-type':h['content-type'],'cache-control':'no-store','referrer-policy':'no-referrer'};
@@ -495,7 +599,7 @@ async function main(){
                  /proxy|tunnel/i.test(msg)?'REQUEST_PROXY':
                  /ECONN|ENETUNREACH|socket/i.test(msg)?'REQUEST_CONNECT':'REQUEST_FAILED';
       if(doc||target||data)halted=halted||kind;
-      await deny();
+      await deny('NETWORK');
     }
     finally{if(http)await http.dispose().catch(()=>{});}
   });
@@ -503,6 +607,8 @@ async function main(){
   try{await page.goto(a.page,{waitUntil:'domcontentloaded',timeout:30000});}
   catch{check(false,halted||reason);}
   await page.waitForTimeout(1600);
+  if(han&&bindings.length&&!halted&&!log.动态响应.length)
+    await page.waitForSelector('a[href*="/art/"]',{state:'visible',timeout:3000}).catch(()=>{});
   if(han||a.resources.length)await page.waitForLoadState('networkidle',{timeout:8000}).catch(()=>{});
   check(!halted&&page.url()===a.page&&mainSeen,halted||'NAVIGATION');
   const blocked=()=>page.evaluate(()=>!!document.querySelector('input[type=password],iframe[src*="captcha" i]')||
@@ -620,6 +726,24 @@ def _browser_runtime(node,playwright,chromium):
     return node,core,chrome
 
 
+def _browser_diagnostics(log):
+    # Never relay arbitrary client keys, request URLs, headers, values or JS errors.
+    if '拦截分类' not in log and '渲染诊断' not in log:return {}
+    deny={'HALTED','URL','ORIGIN','METHOD','REDIRECT','REPEATED','UNIT_LIMIT','UNIT_FRAME',
+          'UNIT_SOURCE','UNIT_QUERY','ASSET_URL','UNLISTED_DATA','RESOURCE','ASSET_LIMIT',
+          'HTTP_OR_SIZE','MIME','INCOMPLETE','ACCESS','NOT_PDF','NETWORK'}
+    trace={'组件脚本声明','组件脚本加载','组件请求','组件放行','组件非GET','脚本错误'}
+    denied,metrics=log.get('拦截分类'),log.get('渲染诊断')
+    _board_check(isinstance(denied,dict) and denied.keys()<=deny and isinstance(metrics,dict)
+                 and metrics.keys()==trace and all(type(v) is int and 0<=v<=1000000
+                 for obj in (denied,metrics) for v in obj.values())
+                 and type(log.get('阻止请求')) is int and sum(denied.values())==log['阻止请求']
+                 and metrics['组件脚本加载']<=metrics['组件脚本声明']<=8
+                 and metrics['组件放行']<=4 and metrics['组件非GET']+metrics['组件放行']<=metrics['组件请求'],
+                 '浏览器统计待核')
+    return dict(拦截分类=denied,渲染诊断=metrics)
+
+
 def _browser_capture(page,out,*,hosts,node,playwright,chromium,pdf=None,auto_pdf=False,resources=()):
     """One approved visible page. Caller must exclude known denials and verify business scope first."""
     import subprocess
@@ -651,6 +775,7 @@ def _browser_capture(page,out,*,hosts,node,playwright,chromium,pdf=None,auto_pdf
             return read(f)
         log=checked('结果.json')
         stage='READBACK'
+        result.update(_browser_diagnostics(log))
         for k in ('网页HTTP','原件HTTP','阻止请求','时间','跳转主机','Retry-After','等待值异常','有可见文本'):
             if k in log:result[k]=log[k]
         for key,name in [('响应摘要','response.bin'),('DOM摘要','dom.txt'),('可见文本摘要','text.txt')]:

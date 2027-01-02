@@ -147,7 +147,7 @@ class Acquire(unittest.TestCase):
             (d/'dom.txt').write_bytes(body)
             (d/'text.txt').write_bytes(body)
             (d/'response.bin').write_bytes(self.shell.encode())
-            return dict(网页HTTP=200,异常='',成功=True,附件=[],待现场核=0,响应摘要=hashlib.sha256(self.shell.encode()).hexdigest())
+            return dict(网页HTTP=200,异常='',成功=True,附件=[],待现场核=0,DOM摘要=hashlib.sha256(body).hexdigest(),响应摘要=hashlib.sha256(self.shell.encode()).hexdigest())
         self.send.side_effect=[self.answer(data=self.shell)]
         with patch.dict(b._acq_execute.__globals__,{'_browser_capture':render}):
             rep=self.request(self.item(resources=[self.page+'.json']),runtime=True)

@@ -54,7 +54,7 @@ jobs:
           $env:TEMP = Join-Path $env:RUNNER_TEMP 'w'
           New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
           $env:TMP = $env:TEMP
-          foreach ($test in 'test_windows_evidence.py','test_attempt_trace.py','test_selection.py','test_intake_flow.py','test_intake_fences.py','test_crossrun.py','test_reconcile.py','test_retryqueue.py','test_cycle.py','test_cyclesearch.py','test_newdoc.py','test_discoverycheck.py','test_idle.py','test_pilot.py','test_dayruns.py','test_daymetrics.py','test_briefing.py','test_acquire.py','test_primary122.py','test_gov122.py','test_transport122.py','test_browser122.py','test_municipal.py','test_closure.py','test_cityflow.py','test_cityscreen.py','test_pdfproof.py') {
+          foreach ($test in 'test_windows_evidence.py','test_attempt_trace.py','test_selection.py','test_intake_flow.py','test_intake_fences.py','test_crossrun.py','test_reconcile.py','test_retryqueue.py','test_cycle.py','test_cyclesearch.py','test_newdoc.py','test_discoverycheck.py','test_idle.py','test_pilot.py','test_dayruns.py','test_daymetrics.py','test_briefing.py','test_acquire.py','test_primary122.py','test_gov122.py','test_transport122.py','test_browser122.py','test_municipal.py','test_closure.py','test_cityflow.py','test_cityscreen.py','test_pdfproof.py','test_render1231.py','test_opaqueproof.py','test_columnproof.py','test_fix1231.py') {
             & $python.FullName -I -B -X utf8 -m unittest discover -s tests -p $test -v
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
